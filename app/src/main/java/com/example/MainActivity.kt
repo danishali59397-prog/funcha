@@ -67,7 +67,6 @@ import com.example.model.LiveRoomConfig
 import com.example.ui.FunChatViewModel
 import com.example.ui.canvas.VibeBombOverlay
 import com.example.ui.canvas.funChatIllustratedWallpaper
-import com.example.ui.components.ConnectPhonesSheet
 import com.example.ui.components.PinLockOverlay
 import com.example.ui.screens.ChatScreen
 import com.example.ui.screens.ChatsListScreen
@@ -103,7 +102,6 @@ fun FunChatRoot(
     val state by vm.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var currentTab by rememberSaveable { mutableStateOf(FunTab.CHATS) }
-    var showConnectSheet by remember { mutableStateOf(false) }
 
     // Trigger PIN lock immediately on backgrounding (ON_PAUSE and ON_STOP) and resume sync on ON_START
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -251,7 +249,7 @@ fun FunChatRoot(
                                             state = state,
                                             viewModel = vm,
                                             onBackToChats = vm::closeActiveChat,
-                                            onOpenConnectSheet = { showConnectSheet = true },
+                                            onOpenConnectSheet = {},
                                             modifier = contentMod
                                         )
                                     } else {
@@ -301,7 +299,7 @@ fun FunChatRoot(
                                                 settings = state.settings,
                                                 activeRoomConfig = state.activeChat?.roomConfig ?: state.settings.roomConfig,
                                                 syncStatus = state.activeSyncStatus,
-                                                onOpenConnectSheet = { showConnectSheet = true },
+                                                onOpenConnectSheet = {},
                                                 onDisconnectRoom = {
                                                     val targetId = state.activeChatId
                                                         ?: state.chats.firstOrNull { it.isLiveRoom }?.id
@@ -309,6 +307,7 @@ fun FunChatRoot(
                                                 },
                                                 onDeleteFirebaseRoom = vm::deleteActiveFirebaseRoom,
                                                 onSaveDefaultFirebaseUrl = vm::setDefaultFirebaseUrl,
+                                                onSaveDisplayName = vm::setMyDisplayName,
                                                 onOfflineOnlyChanged = vm::setOfflineOnlyAi,
                                                 onSaveGeminiKey = vm::setGeminiApiKey,
                                                 onSaveGeminiModelId = vm::setGeminiModelId,
@@ -334,20 +333,6 @@ fun FunChatRoot(
                         vibeType = state.activeVibe,
                         triggerKey = state.vibeTriggerKey,
                         onFinished = vm::clearVibeOverlay
-                    )
-                }
-
-                if (showConnectSheet) {
-                    val activeConfig: LiveRoomConfig = state.activeChat?.roomConfig ?: state.settings.roomConfig
-                    ConnectPhonesSheet(
-                        currentConfig = activeConfig,
-                        onSaveConfig = vm::updateActiveRoomConfig,
-                        onDisconnect = {
-                            val targetId = state.activeChatId
-                                ?: state.chats.firstOrNull { it.isLiveRoom }?.id
-                            if (targetId != null) vm.disconnectRoom(targetId)
-                        },
-                        onDismiss = { showConnectSheet = false }
                     )
                 }
             }

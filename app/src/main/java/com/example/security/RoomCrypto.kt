@@ -68,18 +68,55 @@ object RoomCrypto {
     }
 
     /**
-     * Derives a deterministic shared secret passphrase for two paired FunChat IDs
-     * so AES-256-GCM encryption works automatically without manual passphrase sharing.
+     * Canonical deterministic secret string for two paired FunChat IDs:
+     * "funchat-e2e:<minId>:<maxId>".
      */
-    fun derivePairPassphrase(idA: String, idB: String): String {
+    fun derivePairCanonicalSecret(idA: String, idB: String): String {
         val a = normalizeFunChatId(idA) ?: idA.trim().uppercase()
         val b = normalizeFunChatId(idB) ?: idB.trim().uppercase()
         val minId = minOf(a, b)
         val maxId = maxOf(a, b)
-        val hash = MessageDigest.getInstance("SHA-256")
-            .digest("FunChat-PairSecret-v1:$minId:$maxId".toByteArray(Charsets.UTF_8))
-        return hash.take(12).joinToString("") { "%02x".format(it) }
+        return "funchat-e2e:$minId:$maxId"
     }
+
+    /**
+     * Derives the exact 256-bit AES key from SHA-256("funchat-e2e:" + minId + ":" + maxId)
+     * so both phones automatically share the same AES-256-GCM key with zero passphrase sharing.
+     */
+    fun derivePairKey(idA: String, idB: String): SecretKeySpec {
+        return derivePairKeyFromCanonical(derivePairCanonicalSecret(idA, idB))
+    }
+
+    fun derivePairKeyFromCanonical(canonicalSecret: String): SecretKeySpec {
+        val keyBytes = MessageDigest.getInstance("SHA-256")
+            .digest(canonicalSecret.toByteArray(Charsets.UTF_8))
+        return SecretKeySpec(keyBytes, "AES")
+    }
+
+    /**
+     * Derives a lightweight, alphanumeric-only inbox node ID inside rooms/{roomId}
+     * (e.g. "inboxFC7K2M9P4Q") so it matches /^[A-Za-z0-9]{8,24}$/ with zero RTDB rule changes.
+     */
+    fun deriveInboxRoomId(funChatId: String): String {
+        val normalized = normalizeFunChatId(funChatId) ?: funChatId.trim().uppercase()
+        val compact = normalized.replace(Regex("[^A-Z0-9]"), "")
+        return "inbox$compact"
+    }
+
+    /**
+     * Deterministic AES-256 key used to encrypt/decrypt lightweight inbox pings for a FunChat ID.
+     */
+    fun deriveInboxKey(targetFunChatId: String): SecretKeySpec {
+        val normalized = normalizeFunChatId(targetFunChatId) ?: targetFunChatId.trim().uppercase()
+        val keyBytes = MessageDigest.getInstance("SHA-256")
+            .digest("funchat-inbox:$normalized".toByteArray(Charsets.UTF_8))
+        return SecretKeySpec(keyBytes, "AES")
+    }
+
+    /**
+     * Legacy helper retained for backward compatibility with older saved rooms.
+     */
+    fun derivePairPassphrase(idA: String, idB: String): String = derivePairCanonicalSecret(idA, idB)
 
     private fun deriveSalt(roomId: String): ByteArray {
         val digest = MessageDigest.getInstance("SHA-256")

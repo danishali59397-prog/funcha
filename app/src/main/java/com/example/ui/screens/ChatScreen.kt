@@ -420,8 +420,7 @@ fun ChatScreen(
                             }
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                modifier = Modifier.clickable(enabled = !isSoloAi) { onOpenConnectSheet() }
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 if (isEncrypted) {
                                     Icon(

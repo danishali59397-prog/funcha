@@ -395,7 +395,8 @@ data class LiveRoomConfig(
     val databaseUrl: String = "",
     val roomId: String = "",
     val passphrase: String = "",
-    val displayName: String = "You"
+    val displayName: String = "You",
+    val friendId: String = ""
 )
 
 @Immutable
@@ -881,6 +882,7 @@ object MessageJsonCodec {
             put("roomId", t.roomConfig.roomId)
             put("pass", t.roomConfig.passphrase)
             put("name", t.roomConfig.displayName)
+            put("friendId", t.roomConfig.friendId)
         })
         put("stats", JSONObject().apply {
             put("xp", t.stats.xp)
@@ -912,7 +914,8 @@ object MessageJsonCodec {
                 databaseUrl = roomObj.optString("dbUrl", ""),
                 roomId = roomObj.optString("roomId", ""),
                 passphrase = roomObj.optString("pass", ""),
-                displayName = roomObj.optString("name", "You")
+                displayName = roomObj.optString("name", "You"),
+                friendId = roomObj.optString("friendId", "")
             ) else LiveRoomConfig(),
             stats = if (statsObj != null) UserStats(
                 xp = statsObj.optInt("xp", 45),

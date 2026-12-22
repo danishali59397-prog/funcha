@@ -385,6 +385,137 @@ object FirebaseRestSync {
         }
     }
 
+    data class InboxPing(
+        val senderId: String,
+        val senderName: String,
+        val avatarEmoji: String,
+        val avatarColorIndex: Int,
+        val roomId: String,
+        val ts: Long,
+        val previewText: String = ""
+    )
+
+    data class InboxPullResult(
+        val pings: List<InboxPing>,
+        val notModified: Boolean = false,
+        val etag: String? = null
+    )
+
+    /**
+     * Posts a tiny AES-256-GCM encrypted inbox ping inside rooms/inbox{TARGET}/messages/{SENDER}
+     * so the recipient's phone automatically discovers the new chat without manually adding IDs back.
+     * Matches existing STRICT_RTDB_RULES_SNIPPET with zero Firebase rule changes.
+     */
+    suspend fun pushInboxPing(
+        databaseUrl: String,
+        targetFriendId: String,
+        ping: InboxPing
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = sanitizeAndValidateBaseUrl(databaseUrl.ifBlank { DEFAULT_DATABASE_URL }).getOrThrow()
+            val normalizedTarget = RoomCrypto.normalizeFunChatId(targetFriendId) ?: error("Invalid target FunChat ID")
+            val inboxRoomId = RoomCrypto.deriveInboxRoomId(normalizedTarget)
+            require(isValidRoomId(inboxRoomId)) { "Invalid Inbox Room ID" }
+            val safeSenderKey = (RoomCrypto.normalizeFunChatId(ping.senderId) ?: ping.senderId)
+                .replace(Regex("[^A-Za-z0-9]"), "")
+                .take(20)
+                .ifBlank { "peer" }
+            val payload = JSONObject().apply {
+                put("senderId", ping.senderId)
+                put("senderName", ping.senderName.take(32).ifBlank { "Friend" })
+                put("avatarEmoji", ping.avatarEmoji.take(4).ifBlank { "💬" })
+                put("avatarColorIndex", ping.avatarColorIndex)
+                put("roomId", ping.roomId)
+                put("ts", ping.ts)
+                put("preview", ping.previewText.take(60))
+            }.toString()
+            val enc = RoomCrypto.encrypt(payload, RoomCrypto.deriveInboxKey(normalizedTarget))
+            val envelope = JSONObject().apply {
+                put("iv", enc.ivB64)
+                put("ct", enc.ctB64)
+                put("ts", ping.ts)
+            }
+            val url = "$base/rooms/$inboxRoomId/messages/$safeSenderKey.json"
+            val req = Request.Builder()
+                .url(url)
+                .put(envelope.toString().toRequestBody(jsonType))
+                .build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) error("Inbox HTTP ${res.code}")
+            }
+        }
+    }
+
+    /**
+     * Polls rooms/inbox{MYID}/messages.json with ETag conditional GET (HTTP 304 when idle)
+     * to auto-discover incoming Friend ID chats cheaply and securely.
+     */
+    suspend fun pullInbox(
+        databaseUrl: String,
+        myFunChatId: String,
+        lastEtag: String? = null
+    ): Result<InboxPullResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = sanitizeAndValidateBaseUrl(databaseUrl.ifBlank { DEFAULT_DATABASE_URL }).getOrThrow()
+            val normalizedMine = RoomCrypto.normalizeFunChatId(myFunChatId) ?: return@runCatching InboxPullResult(emptyList())
+            val inboxRoomId = RoomCrypto.deriveInboxRoomId(normalizedMine)
+            val url = "$base/rooms/$inboxRoomId/messages.json"
+            val reqBuilder = Request.Builder()
+                .url(url)
+                .header("X-Firebase-ETag", "true")
+                .get()
+            if (!lastEtag.isNullOrBlank()) {
+                reqBuilder.header("If-None-Match", lastEtag)
+            }
+            client.newCall(reqBuilder.build()).execute().use { res ->
+                if (res.code == 304) {
+                    return@use InboxPullResult(emptyList(), notModified = true, etag = lastEtag)
+                }
+                if (!res.isSuccessful) error("Inbox HTTP ${res.code}")
+                val nextEtag = res.header("ETag")
+                val raw = res.body?.string() ?: "null"
+                if (raw == "null" || raw.isBlank()) {
+                    return@use InboxPullResult(emptyList(), notModified = false, etag = nextEtag)
+                }
+                val inboxKey = RoomCrypto.deriveInboxKey(normalizedMine)
+                val obj = JSONObject(raw)
+                val pings = mutableListOf<InboxPing>()
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val keyId = keys.next()
+                    val env = obj.optJSONObject(keyId) ?: continue
+                    val iv = env.optString("iv", "")
+                    val ct = env.optString("ct", "")
+                    if (iv.isBlank() || ct.isBlank()) continue
+                    val dec = RoomCrypto.decrypt(iv, ct, inboxKey)
+                    if (dec.isSuccess) {
+                        runCatching {
+                            val jo = JSONObject(dec.getOrThrow())
+                            val senderId = RoomCrypto.normalizeFunChatId(jo.optString("senderId", "")) ?: return@runCatching
+                            if (senderId == normalizedMine) return@runCatching
+                            val roomId = jo.optString("roomId", "")
+                            if (!isValidRoomId(roomId)) return@runCatching
+                            // Re-verify deterministic roomId matches sender + recipient so pings can't spoof another room
+                            if (roomId != RoomCrypto.derivePairRoomId(normalizedMine, senderId)) return@runCatching
+                            pings.add(
+                                InboxPing(
+                                    senderId = senderId,
+                                    senderName = jo.optString("senderName", "Friend").ifBlank { "Friend" },
+                                    avatarEmoji = jo.optString("avatarEmoji", "💬").ifBlank { "💬" },
+                                    avatarColorIndex = jo.optInt("avatarColorIndex", 1),
+                                    roomId = roomId,
+                                    ts = jo.optLong("ts", System.currentTimeMillis()),
+                                    previewText = jo.optString("preview", "")
+                                )
+                            )
+                        }
+                    }
+                }
+                InboxPullResult(pings = pings.sortedByDescending { it.ts }, notModified = false, etag = nextEtag)
+            }
+        }
+    }
+
     suspend fun deleteRoom(config: LiveRoomConfig): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val base = sanitizeAndValidateBaseUrl(config.databaseUrl).getOrThrow()

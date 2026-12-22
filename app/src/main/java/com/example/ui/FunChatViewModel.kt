@@ -134,10 +134,10 @@ data class FunChatUiState(
                 ChatType.SOLO_AI -> if (settings.offlineOnlyAi || settings.geminiApiKey.isBlank()) "Private Local • Offline" else "Private Local • @AI"
                 ChatType.DEMO_BOT -> "Demo Mode"
                 ChatType.PRIVATE_ROOM, ChatType.GROUP_ROOM -> {
-                    syncStatusByChat[chat.id] ?: if (chat.roomConfig.enabled && chat.roomConfig.databaseUrl.isNotBlank()) {
-                        "Encrypted Room • ${chat.roomConfig.roomId.take(6)}"
+                    syncStatusByChat[chat.id] ?: if (chat.roomConfig.enabled) {
+                        "E2E Encrypted"
                     } else {
-                        "Offline Room (Set DB URL)"
+                        "Offline"
                     }
                 }
             }
@@ -197,6 +197,7 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
     private val seenNudgeIds = mutableSetOf<String>()
     private val roomKeys = mutableMapOf<String, SecretKeySpec>()
     private val roomEtags = mutableMapOf<String, String?>()
+    private var inboxEtag: String? = null
     private val dryStreaksByChat = mutableMapOf<String, Int>()
 
     private val deviceTag: String by lazy {
@@ -327,30 +328,28 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
             showBanner("That's your own FunChat ID — enter your friend's ID.")
             return null
         }
-        val effectiveUrl = _uiState.value.settings.roomConfig.databaseUrl.trim()
-            .ifBlank { AppConfig.DEFAULT_FIREBASE_RTDB_URL }
-        val validatedUrl = FirebaseRestSync.sanitizeAndValidateBaseUrl(effectiveUrl).getOrElse {
-            showBanner(it.message ?: "Invalid Firebase URL")
-            return null
-        }
+        val effectiveUrl = AppConfig.DEFAULT_FIREBASE_RTDB_URL
         val roomId = RoomCrypto.derivePairRoomId(myId, friendId)
-        val passphrase = RoomCrypto.derivePairPassphrase(myId, friendId)
+        val canonicalSecret = RoomCrypto.derivePairCanonicalSecret(myId, friendId)
+        val pairKey = RoomCrypto.derivePairKey(myId, friendId)
 
         // Reuse existing chat if both IDs are already paired
         val existing = _uiState.value.chats.firstOrNull { it.roomConfig.roomId == roomId }
         if (existing != null) {
+            roomKeys[existing.id] = pairKey
             _uiState.update { it.copy(activeChatId = existing.id) }
             showBanner("Already connected with '${existing.name}'!")
             return existing
         }
 
-        val displayName = _uiState.value.settings.roomConfig.displayName.ifBlank { "You" }
+        val myDisplayName = _uiState.value.settings.roomConfig.displayName.ifBlank { "Friend" }
         val cfg = LiveRoomConfig(
             enabled = true,
-            databaseUrl = validatedUrl,
+            databaseUrl = effectiveUrl,
             roomId = roomId,
-            passphrase = passphrase,
-            displayName = displayName
+            passphrase = canonicalSecret,
+            displayName = myDisplayName,
+            friendId = friendId
         )
         val thread = ChatThread(
             id = "pair_$roomId",
@@ -361,11 +360,32 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
             roomConfig = cfg,
             stats = UserStats(xp = 15, streakDays = 1)
         )
+        roomKeys[thread.id] = pairKey
         addThreadWithIntro(
             thread = thread,
-            intro = "Connected with $cleanName ($friendId)! Messages sync automatically with AES-256-GCM."
+            intro = "Connected with $cleanName ($friendId)! End-to-end encrypted automatically."
         )
         _uiState.update { it.copy(activeChatId = thread.id) }
+
+        // Notify friend's inbox on Dispatchers.IO so they auto-receive this chat without adding back
+        viewModelScope.launch(Dispatchers.IO + safeHandler) {
+            val pingRes = FirebaseRestSync.pushInboxPing(
+                databaseUrl = effectiveUrl,
+                targetFriendId = friendId,
+                ping = FirebaseRestSync.InboxPing(
+                    senderId = myId,
+                    senderName = myDisplayName,
+                    avatarEmoji = myDisplayName.firstOrNull()?.uppercase() ?: "💬",
+                    avatarColorIndex = avatarColorIndex,
+                    roomId = roomId,
+                    ts = System.currentTimeMillis(),
+                    previewText = "Started a new encrypted chat"
+                )
+            )
+            if (pingRes.isFailure) {
+                showBanner("Network issue — will keep retrying automatically.")
+            }
+        }
         return thread
     }
 
@@ -1699,6 +1719,20 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun setMyDisplayName(name: String) {
+        val clean = name.trim().take(28).ifBlank { "You" }
+        updateSettings { it.copy(roomConfig = it.roomConfig.copy(displayName = clean)) }
+        _uiState.update { state ->
+            state.copy(
+                chats = state.chats.map { c ->
+                    if (c.isLiveRoom) c.copy(roomConfig = c.roomConfig.copy(displayName = clean)) else c
+                }
+            )
+        }
+        persistAll()
+        showBanner("Display name saved as $clean")
+    }
+
     fun setAutoClear(option: AutoClearOption) {
         updateSettings { it.copy(autoClear = option) }
         val pruned = _uiState.value.messagesByChat.mapValues { (_, list) ->
@@ -1752,13 +1786,67 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         syncJob = viewModelScope.launch(Dispatchers.IO + safeHandler) {
             var backoffMs = 3400L
             while (isActive && appInForeground) {
-                val liveChats = _uiState.value.chats.filter { it.isLiveRoom }
-                if (liveChats.isEmpty()) {
-                    delay(4500L)
-                    continue
-                }
                 var anyError = false
                 var anyChanged = false
+
+                // 1) Lightweight Inbox poll (ETag 304 when idle) to auto-discover incoming Friend ID chats
+                val myId = _uiState.value.settings.myFunChatId
+                if (myId.isNotBlank()) {
+                    val inboxRes = FirebaseRestSync.pullInbox(
+                        databaseUrl = AppConfig.DEFAULT_FIREBASE_RTDB_URL,
+                        myFunChatId = myId,
+                        lastEtag = inboxEtag
+                    )
+                    if (inboxRes.isSuccess) {
+                        val inbox = inboxRes.getOrThrow()
+                        inboxEtag = inbox.etag
+                        if (!inbox.notModified && inbox.pings.isNotEmpty()) {
+                            val myName = _uiState.value.settings.roomConfig.displayName.ifBlank { "You" }
+                            var discoveredAny = false
+                            for (ping in inbox.pings) {
+                                val alreadyExists = _uiState.value.chats.any { it.roomConfig.roomId == ping.roomId }
+                                if (!alreadyExists) {
+                                    val pairKey = RoomCrypto.derivePairKey(myId, ping.senderId)
+                                    val canonicalSecret = RoomCrypto.derivePairCanonicalSecret(myId, ping.senderId)
+                                    val threadId = "pair_${ping.roomId}"
+                                    val cfg = LiveRoomConfig(
+                                        enabled = true,
+                                        databaseUrl = AppConfig.DEFAULT_FIREBASE_RTDB_URL,
+                                        roomId = ping.roomId,
+                                        passphrase = canonicalSecret,
+                                        displayName = myName,
+                                        friendId = ping.senderId
+                                    )
+                                    val newThread = ChatThread(
+                                        id = threadId,
+                                        name = ping.senderName,
+                                        avatarEmoji = ping.avatarEmoji.ifBlank { ping.senderName.firstOrNull()?.uppercase() ?: "💬" },
+                                        avatarColorIndex = ping.avatarColorIndex,
+                                        type = ChatType.PRIVATE_ROOM,
+                                        roomConfig = cfg,
+                                        stats = UserStats(xp = 15, streakDays = 1),
+                                        lastActivityAt = ping.ts
+                                    )
+                                    roomKeys[threadId] = pairKey
+                                    _uiState.update { st ->
+                                        if (st.chats.any { it.roomConfig.roomId == ping.roomId }) st
+                                        else st.copy(
+                                            chats = st.chats + newThread,
+                                            messagesByChat = st.messagesByChat + (threadId to emptyList())
+                                        )
+                                    }
+                                    discoveredAny = true
+                                }
+                            }
+                            if (discoveredAny) anyChanged = true
+                        }
+                    } else {
+                        anyError = true
+                    }
+                }
+
+                // 2) Poll every active encrypted room with ETag conditional GET
+                val liveChats = _uiState.value.chats.filter { it.isLiveRoom }
                 for (chat in liveChats) {
                     val key = roomKeys[chat.id] ?: deriveRoomKeyOrNull(chat.roomConfig)?.also { roomKeys[chat.id] = it } ?: continue
                     val prevEtag = roomEtags[chat.id]
@@ -1773,7 +1861,7 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                             continue
                         }
                         anyChanged = true
-                        // Detect incoming Nudge or Vibe Bomb events
+                        // Detect incoming Nudge events
                         val newestNudge = pulled.messages.lastOrNull {
                             it.kind == MessageKind.NUDGE && it.sender == MessageSender.FRIEND && it.id !in seenNudgeIds
                         }
@@ -1822,7 +1910,7 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                                 ),
                                 syncOnlineByChat = state.syncOnlineByChat + (chat.id to true),
                                 syncStatusByChat = state.syncStatusByChat + (
-                                    chat.id to if (pulled.decryptFailures > 0) "Passphrase Mismatch" else "Encrypted • ${chat.roomConfig.roomId.take(6)}"
+                                    chat.id to if (pulled.decryptFailures > 0) "Sync Key Mismatch" else "E2E Encrypted"
                                 )
                             )
                         }
@@ -1935,8 +2023,37 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         val chat = _uiState.value.chats.firstOrNull { it.id == chatId } ?: return true
         // STRICT PRIVACY: Solo @AI and Demo Bot NEVER push to Firebase!
         if (!chat.isLiveRoom || msg.sender == MessageSender.SYSTEM) return true
-        val key = roomKeys[chatId] ?: deriveRoomKeyOrNull(chat.roomConfig)?.also { roomKeys[chatId] = it } ?: return false
-        return FirebaseRestSync.pushMessage(chat.roomConfig, key, msg, senderTag = deviceTag).isSuccess
+        val effectiveCfg = if (chat.roomConfig.databaseUrl.isBlank()) {
+            chat.roomConfig.copy(databaseUrl = AppConfig.DEFAULT_FIREBASE_RTDB_URL)
+        } else {
+            chat.roomConfig
+        }
+        val key = roomKeys[chatId] ?: deriveRoomKeyOrNull(effectiveCfg)?.also { roomKeys[chatId] = it } ?: return false
+        val pushRes = FirebaseRestSync.pushMessage(effectiveCfg, key, msg, senderTag = deviceTag)
+        if (pushRes.isFailure) {
+            showBanner("Message queued — check internet connection.")
+            return false
+        }
+        // Ping recipient's lightweight inbox so they auto-discover this chat even without adding us back
+        val targetFriendId = effectiveCfg.friendId
+        val myId = _uiState.value.settings.myFunChatId
+        if (targetFriendId.isNotBlank() && myId.isNotBlank()) {
+            val myName = myDisplayNameFor(chat)
+            FirebaseRestSync.pushInboxPing(
+                databaseUrl = effectiveCfg.databaseUrl,
+                targetFriendId = targetFriendId,
+                ping = FirebaseRestSync.InboxPing(
+                    senderId = myId,
+                    senderName = myName,
+                    avatarEmoji = myName.firstOrNull()?.uppercase() ?: "💬",
+                    avatarColorIndex = chat.avatarColorIndex,
+                    roomId = effectiveCfg.roomId,
+                    ts = msg.timestamp,
+                    previewText = "New encrypted message"
+                )
+            )
+        }
+        return true
     }
 
     private fun persistAll() {
@@ -1999,7 +2116,15 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         chat.roomConfig.displayName.ifBlank { _uiState.value.settings.roomConfig.displayName.ifBlank { "You" } }
 
     private fun deriveRoomKeyOrNull(config: LiveRoomConfig): SecretKeySpec? {
-        if (!config.enabled || config.roomId.isBlank() || config.passphrase.length < 4) return null
+        if (!config.enabled || config.roomId.isBlank()) return null
+        if (config.passphrase.startsWith("funchat-e2e:")) {
+            return runCatching { RoomCrypto.derivePairKeyFromCanonical(config.passphrase) }.getOrNull()
+        }
+        val myId = _uiState.value.settings.myFunChatId
+        if (config.friendId.isNotBlank() && myId.isNotBlank()) {
+            return runCatching { RoomCrypto.derivePairKey(myId, config.friendId) }.getOrNull()
+        }
+        if (config.passphrase.length < 4) return null
         return runCatching { RoomCrypto.deriveKey(config.passphrase, config.roomId) }.getOrNull()
     }
 

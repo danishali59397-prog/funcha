@@ -84,6 +84,7 @@ fun SettingsScreen(
     onDisconnectRoom: () -> Unit,
     onDeleteFirebaseRoom: () -> Unit,
     onSaveDefaultFirebaseUrl: (String) -> Unit,
+    onSaveDisplayName: (String) -> Unit = {},
     onOfflineOnlyChanged: (Boolean) -> Unit,
     onSaveGeminiKey: (String) -> Unit,
     onSaveGeminiModelId: (String) -> Unit = {},
@@ -102,10 +103,9 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     var apiKeyDraft by remember(settings.geminiApiKey) { mutableStateOf(settings.geminiApiKey) }
     var modelIdDraft by remember(settings.geminiModelId) { mutableStateOf(settings.geminiModelId) }
-    var dbUrlDraft by remember(settings.roomConfig.databaseUrl) {
-        mutableStateOf(settings.roomConfig.databaseUrl.ifBlank { AppConfig.DEFAULT_FIREBASE_RTDB_URL })
+    var displayNameDraft by remember(settings.roomConfig.displayName) {
+        mutableStateOf(settings.roomConfig.displayName.ifBlank { "You" })
     }
-    var showAdvancedDb by remember { mutableStateOf(false) }
     var copiedFunChatId by remember { mutableStateOf(false) }
     var showPinDialog by remember { mutableStateOf(false) }
     var pinDraft by remember { mutableStateOf("") }
@@ -253,75 +253,29 @@ fun SettingsScreen(
                     }
 
                     Text(
-                        text = if (activeRoomConfig.enabled) {
-                            "Active Room: ${activeRoomConfig.roomId} • $syncStatus\nEnd-to-end AES-256-GCM encrypted before leaving your device."
-                        } else {
-                            "Friends can add you right away from + New Chat using your FunChat ID. Solo @AI always stays strictly local."
-                        },
+                        text = "Friends simply enter your FunChat ID in + New Chat to message you — incoming chats appear automatically with end-to-end AES-256-GCM encryption. Solo @AI always stays local.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = onOpenConnectSheet, modifier = Modifier.weight(1f).testTag("open_connect_phones")) {
-                            Text(if (activeRoomConfig.enabled) "Manage Room" else "Advanced Room")
-                        }
-                        if (activeRoomConfig.enabled) {
-                            OutlinedButton(onClick = onDisconnectRoom, modifier = Modifier.weight(1f)) {
-                                Text("Disconnect")
-                            }
-                        }
-                    }
-
-                    // Collapsible Advanced Custom Firebase URL Override (pre-filled with default)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { showAdvancedDb = !showAdvancedDb }
-                            .padding(vertical = 4.dp)
-                            .testTag("toggle_advanced_db_url")
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(
-                            "Advanced: Custom Firebase URL override",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        OutlinedTextField(
+                            value = displayNameDraft,
+                            onValueChange = { displayNameDraft = it.take(28) },
+                            label = { Text("Your Display Name") },
+                            placeholder = { Text("Name friends see") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f).testTag("settings_display_name_input")
                         )
-                        Icon(
-                            if (showAdvancedDb) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                            contentDescription = "Toggle custom Firebase URL",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    AnimatedVisibility(visible = showAdvancedDb) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
-                                value = dbUrlDraft,
-                                onValueChange = { dbUrlDraft = it },
-                                label = { Text("Firebase RTDB URL") },
-                                placeholder = { Text(AppConfig.DEFAULT_FIREBASE_RTDB_URL) },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth().testTag("advanced_db_url_input")
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(
-                                    onClick = {
-                                        dbUrlDraft = AppConfig.DEFAULT_FIREBASE_RTDB_URL
-                                        onSaveDefaultFirebaseUrl(AppConfig.DEFAULT_FIREBASE_RTDB_URL)
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text("Reset Default")
-                                }
-                                Button(
-                                    onClick = { onSaveDefaultFirebaseUrl(dbUrlDraft) },
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text("Save URL")
-                                }
-                            }
+                        Button(
+                            onClick = { onSaveDisplayName(displayNameDraft) },
+                            modifier = Modifier.testTag("settings_save_display_name_btn")
+                        ) {
+                            Text("Save")
                         }
                     }
                 }

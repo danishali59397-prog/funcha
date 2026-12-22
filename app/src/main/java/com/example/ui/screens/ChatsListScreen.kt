@@ -978,23 +978,13 @@ fun NewChatRoomSheet(
                         }
 
                         Spacer(Modifier.height(2.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            OutlinedButton(
-                                onClick = { mode = NewChatMode.GROUP_ROOM; nameInput = "" },
-                                modifier = Modifier.weight(1f).testTag("opt_new_group_room")
-                            ) {
-                                Icon(Icons.Rounded.GroupAdd, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(5.dp))
-                                Text("Group Room")
-                            }
-                            OutlinedButton(
-                                onClick = { mode = NewChatMode.JOIN_INVITE; nameInput = ""; roomIdInput = ""; passInput = "" },
-                                modifier = Modifier.weight(1f).testTag("opt_join_room")
-                            ) {
-                                Icon(Icons.Rounded.VpnKey, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(5.dp))
-                                Text("Join Invite")
-                            }
+                        OutlinedButton(
+                            onClick = { mode = NewChatMode.GROUP_ROOM; nameInput = "" },
+                            modifier = Modifier.fillMaxWidth().testTag("opt_new_group_room")
+                        ) {
+                            Icon(Icons.Rounded.GroupAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Create Fun Group Room")
                         }
                     }
 
