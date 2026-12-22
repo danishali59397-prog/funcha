@@ -105,7 +105,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
@@ -167,7 +169,12 @@ fun ChatScreen(
     val isEncrypted = chat.type == ChatType.PRIVATE_ROOM || chat.type == ChatType.GROUP_ROOM
     val palette = LocalFunPalette.current
     val listState = rememberLazyListState()
-    var inputText by remember(chat.id) { mutableStateOf("") }
+    var inputValue by remember(chat.id) { mutableStateOf(TextFieldValue("")) }
+    val inputText = inputValue.text
+    fun setComposerAtEnd(updated: String) {
+        inputValue = TextFieldValue(text = updated, selection = TextRange(updated.length))
+        viewModel.onComposerTextChanged(updated)
+    }
 
     var showEffects by remember { mutableStateOf(false) }
     var showVibes by remember { mutableStateOf(false) }
@@ -259,8 +266,9 @@ fun ChatScreen(
         }
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(chat.id) {
         onDispose {
+            viewModel.clearMyTyping(chat.id)
             if (isRecording) VoiceChangerEngine.stopRecording(discard = true)
             VoiceChangerEngine.stopPlayback()
         }
@@ -796,6 +804,10 @@ fun ChatScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    FunToolPill(Icons.Rounded.AutoAwesome, "Wingman") {
+                        viewModel.clearGhostwriterTarget()
+                        showAiSheet = true
+                    }
                     FunToolPill(Icons.Rounded.EmojiEmotions, "Sticker") { showStickers = true }
                     FunToolPill(Icons.Rounded.NotificationsActive, "Nudge") { viewModel.sendNudge() }
                     FunToolPill(Icons.Rounded.Celebration, "Vibe") { showVibes = true }
@@ -840,8 +852,7 @@ fun ChatScreen(
                                         } else {
                                             inputText.dropLast(1) + "$tag "
                                         }
-                                        inputText = next
-                                        viewModel.onComposerTextChanged(next)
+                                        setComposerAtEnd(next)
                                     }
                             ) {
                                 Text(
@@ -914,8 +925,7 @@ fun ChatScreen(
                                         .minimumInteractiveComponentSize()
                                         .clip(RoundedCornerShape(14.dp))
                                         .clickable {
-                                            inputText = option
-                                            viewModel.onComposerTextChanged(option)
+                                            setComposerAtEnd(option)
                                             viewModel.clearReplySuggestions(chat.id)
                                         }
                                 ) {
@@ -1044,10 +1054,10 @@ fun ChatScreen(
                         }
 
                         OutlinedTextField(
-                            value = inputText,
-                            onValueChange = {
-                                inputText = it
-                                viewModel.onComposerTextChanged(it)
+                            value = inputValue,
+                            onValueChange = { updated ->
+                                inputValue = updated
+                                viewModel.onComposerTextChanged(updated.text)
                             },
                             placeholder = {
                                 val hint = when {
@@ -1069,18 +1079,36 @@ fun ChatScreen(
                                 .testTag("chat_input")
                         )
 
-                        IconButton(
-                            onClick = {
-                                viewModel.clearGhostwriterTarget()
-                                showAiSheet = true
-                            },
-                            modifier = Modifier.testTag("ai_spark_button")
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.Transparent,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .combinedClickable(
+                                    onClick = {
+                                        val updated = when {
+                                            inputText.isBlank() -> "@AI "
+                                            inputText.contains("@AI", ignoreCase = true) -> inputText
+                                            inputText.endsWith(" ") -> "${inputText}@AI "
+                                            else -> "$inputText @AI "
+                                        }
+                                        setComposerAtEnd(updated)
+                                    },
+                                    onLongClick = {
+                                        viewModel.clearGhostwriterTarget()
+                                        showAiSheet = true
+                                    }
+                                )
+                                .testTag("ai_spark_button")
                         ) {
-                            Icon(
-                                Icons.Rounded.AutoAwesome,
-                                contentDescription = "AI Wingman",
-                                tint = palette.sparkColor
-                            )
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Rounded.AutoAwesome,
+                                    contentDescription = "Insert @AI (long-press for AI Wingman)",
+                                    tint = palette.sparkColor
+                                )
+                            }
                         }
 
                         if (inputText.isBlank()) {
@@ -1119,7 +1147,7 @@ fun ChatScreen(
                                         onClick = {
                                             if (inputText.isNotBlank()) {
                                                 viewModel.sendUserText(inputText)
-                                                inputText = ""
+                                                inputValue = TextFieldValue("")
                                             }
                                         },
                                         onLongClick = { showEffects = true }
@@ -1179,8 +1207,7 @@ fun ChatScreen(
             onSelectPersona = viewModel::setDefaultPersona,
             onAskAi = viewModel::summonAi,
             onPickGhostwriterReply = { reply ->
-                inputText = reply
-                viewModel.onComposerTextChanged(reply)
+                setComposerAtEnd(reply)
             },
             onDismiss = { showAiSheet = false }
         )

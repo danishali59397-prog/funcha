@@ -58,7 +58,9 @@ import com.example.utils.StickerManager
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -191,13 +193,18 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
     val uiState: StateFlow<FunChatUiState> = _uiState.asStateFlow()
 
     private var syncJob: Job? = null
+    private var typingIdleJob: Job? = null
+    private val syncWakeSignal = Channel<Unit>(Channel.CONFLATED)
     private var appInForeground: Boolean = true
     private var lastTypingPushMs: Long = 0L
     private var lastNudgeSentMs: Long = 0L
     private val seenNudgeIds = mutableSetOf<String>()
     private val roomKeys = mutableMapOf<String, SecretKeySpec>()
     private val roomEtags = mutableMapOf<String, String?>()
+    private val envelopeFingerprintsByChat = mutableMapOf<String, Map<String, String>>()
+    private val friendTypingLastSeenMsByChat = mutableMapOf<String, Long>()
     private var inboxEtag: String? = null
+    private var lastInboxPollMs: Long = 0L
     private val dryStreaksByChat = mutableMapOf<String, Int>()
 
     private val deviceTag: String by lazy {
@@ -241,6 +248,7 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun onAppBackgrounded() {
+        clearMyTyping(_uiState.value.activeChatId)
         appInForeground = false
         syncJob?.cancel()
         VoiceChangerEngine.releaseAll()
@@ -300,6 +308,7 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun closeActiveChat() {
+        clearMyTyping(_uiState.value.activeChatId)
         _uiState.update { it.copy(activeChatId = null, selectedEffect = MessageEffect.NORMAL) }
     }
 
@@ -695,15 +704,38 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
     fun clearVibeOverlay() = _uiState.update { it.copy(activeVibe = null) }
     fun clearNudgeBanner() = _uiState.update { it.copy(nudgeBannerText = null) }
 
+    fun clearMyTyping(chatId: String? = _uiState.value.activeChatId) {
+        typingIdleJob?.cancel()
+        typingIdleJob = null
+        lastTypingPushMs = 0L
+        val targetId = chatId ?: return
+        val chat = _uiState.value.chats.firstOrNull { it.id == targetId } ?: return
+        if (!chat.isLiveRoom) return
+        viewModelScope.launch(Dispatchers.IO + safeHandler) {
+            FirebaseRestSync.clearTyping(chat.roomConfig, deviceTag)
+        }
+    }
+
     fun onComposerTextChanged(text: String) {
         val chat = _uiState.value.activeChat ?: return
-        if (!chat.isLiveRoom || text.isBlank()) return
+        if (!chat.isLiveRoom) return
+        if (text.isBlank()) {
+            clearMyTyping(chat.id)
+            return
+        }
+        val key = roomKeys[chat.id] ?: deriveRoomKeyOrNull(chat.roomConfig)?.also { roomKeys[chat.id] = it } ?: return
         val now = System.currentTimeMillis()
-        if (now - lastTypingPushMs < 3_000L) return
-        lastTypingPushMs = now
-        val key = roomKeys[chat.id] ?: return
-        viewModelScope.launch(Dispatchers.IO + safeHandler) {
-            FirebaseRestSync.pushTyping(chat.roomConfig, key, deviceTag, true)
+        if (now - lastTypingPushMs >= 2_000L) {
+            lastTypingPushMs = now
+            viewModelScope.launch(Dispatchers.IO + safeHandler) {
+                FirebaseRestSync.pushTyping(chat.roomConfig, key, deviceTag, true)
+            }
+        }
+        typingIdleJob?.cancel()
+        typingIdleJob = viewModelScope.launch(Dispatchers.IO + safeHandler) {
+            delay(2_500L)
+            lastTypingPushMs = 0L
+            FirebaseRestSync.clearTyping(chat.roomConfig, deviceTag)
         }
     }
 
@@ -711,6 +743,8 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         val chat = _uiState.value.activeChat ?: return
         val text = rawText.trim()
         if (text.isEmpty()) return
+
+        clearMyTyping(chat.id)
 
         val effect = overrideEffect ?: _uiState.value.selectedEffect
         val unlockAtMs = if (effect == MessageEffect.TIME_CAPSULE) {
@@ -728,8 +762,8 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
 
-        // Explicit @AI trigger inside any other chat
-        if (text.startsWith("@AI", ignoreCase = true)) {
+        // Explicit @AI trigger anywhere inside a 1-on-1 or Group room (only sender calls Gemini & pushes shared reply)
+        if (Regex("(^|\\s)@ai\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)) {
             val (modeHint, cleanPrompt) = parseAiModeAndPrompt(text)
             appendUserMessage(chat.id, text, effect, unlockAtMs)
             _uiState.update { it.copy(selectedEffect = MessageEffect.NORMAL, replyTargetByChat = it.replyTargetByChat - chat.id) }
@@ -758,7 +792,7 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun parseAiModeAndPrompt(raw: String): Pair<String, String> {
-        val afterAi = raw.removePrefix("@AI").removePrefix("@ai").trim()
+        val afterAi = raw.replaceFirst(Regex("(?i)(^|\\s)@ai\\b"), " ").trim()
         val firstWord = afterAi.substringBefore(' ').lowercase()
         val rest = afterAi.substringAfter(' ', "").trim()
         return when (firstWord) {
@@ -842,7 +876,8 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                 modeHint = modeHint
             )
             delay(220)
-            val aiLabel = if (modeHint.isNotBlank()) "@AI ${modeHint.replaceFirstChar { it.uppercase() }}" else "@AI ${persona.label}"
+            val isLiveSharedRoom = _uiState.value.chats.firstOrNull { it.id == chatId }?.isLiveRoom == true
+            val aiLabel = if (isLiveSharedRoom) "AI" else if (modeHint.isNotBlank()) "@AI ${modeHint.replaceFirstChar { it.uppercase() }}" else "@AI ${persona.label}"
             val aiMsg = ChatMessage(
                 id = newId(),
                 sender = MessageSender.AI,
@@ -1758,6 +1793,8 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         syncJob?.cancel()
         roomKeys.clear()
         roomEtags.clear()
+        envelopeFingerprintsByChat.clear()
+        friendTypingLastSeenMsByChat.clear()
         dryStreaksByChat.clear()
         viewModelScope.launch(safeHandler) {
             store.wipeAll()
@@ -1784,14 +1821,17 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
     private fun startMultiRoomSyncLoop() {
         syncJob?.cancel()
         syncJob = viewModelScope.launch(Dispatchers.IO + safeHandler) {
-            var backoffMs = 3400L
+            var backoffMs = 1_000L
             while (isActive && appInForeground) {
                 var anyError = false
                 var anyChanged = false
+                val nowLoop = System.currentTimeMillis()
+                val activeChatOpen = _uiState.value.activeChat?.isLiveRoom == true
 
-                // 1) Lightweight Inbox poll (ETag 304 when idle) to auto-discover incoming Friend ID chats
+                // 1) Lightweight Inbox poll (every ~3.5s so 1s chat loop stays super light)
                 val myId = _uiState.value.settings.myFunChatId
-                if (myId.isNotBlank()) {
+                if (myId.isNotBlank() && (!activeChatOpen || nowLoop - lastInboxPollMs >= 3_500L)) {
+                    lastInboxPollMs = nowLoop
                     val inboxRes = FirebaseRestSync.pullInbox(
                         databaseUrl = AppConfig.DEFAULT_FIREBASE_RTDB_URL,
                         myFunChatId = myId,
@@ -1845,22 +1885,42 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
 
-                // 2) Poll every active encrypted room with ETag conditional GET
+                // 2) Poll active encrypted rooms (prioritizing open chat fast, with envelope dedup cache)
                 val liveChats = _uiState.value.chats.filter { it.isLiveRoom }
                 for (chat in liveChats) {
                     val key = roomKeys[chat.id] ?: deriveRoomKeyOrNull(chat.roomConfig)?.also { roomKeys[chat.id] = it } ?: continue
                     val prevEtag = roomEtags[chat.id]
-                    val result = FirebaseRestSync.pullRoom(chat.roomConfig, key, deviceTag, prevEtag)
+                    val prevFingerprints = envelopeFingerprintsByChat[chat.id].orEmpty()
+                    val result = FirebaseRestSync.pullRoom(
+                        config = chat.roomConfig,
+                        key = key,
+                        myDeviceTag = deviceTag,
+                        lastEtag = prevEtag,
+                        myFunChatIdTag = myId,
+                        cachedFingerprints = prevFingerprints
+                    )
                     if (result.isSuccess) {
                         val pulled = result.getOrThrow()
                         roomEtags[chat.id] = pulled.etag
                         if (pulled.notModified) {
+                            // Auto-expire stuck typing even when Firebase replies 304 Not Modified
+                            val lastTyping = friendTypingLastSeenMsByChat[chat.id] ?: 0L
+                            val expiredTyping = lastTyping > 0L && (System.currentTimeMillis() - lastTyping > 4_000L)
                             _uiState.update { st ->
-                                st.copy(syncOnlineByChat = st.syncOnlineByChat + (chat.id to true))
+                                st.copy(
+                                    syncOnlineByChat = st.syncOnlineByChat + (chat.id to true),
+                                    friendTypingChatIds = if (expiredTyping) st.friendTypingChatIds - chat.id else st.friendTypingChatIds
+                                )
                             }
                             continue
                         }
-                        anyChanged = true
+                        envelopeFingerprintsByChat[chat.id] = pulled.envelopeFingerprints
+                        if (pulled.friendTyping) {
+                            friendTypingLastSeenMsByChat[chat.id] = System.currentTimeMillis()
+                        } else {
+                            friendTypingLastSeenMsByChat.remove(chat.id)
+                        }
+                        if (pulled.messages.isNotEmpty()) anyChanged = true
                         // Detect incoming Nudge events
                         val newestNudge = pulled.messages.lastOrNull {
                             it.kind == MessageKind.NUDGE && it.sender == MessageSender.FRIEND && it.id !in seenNudgeIds
@@ -1876,7 +1936,7 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                         }
                         _uiState.update { state ->
                             val existingList = state.messagesByChat[chat.id].orEmpty()
-                            val merged = mergeMessages(existingList, pulled.messages)
+                            val merged = if (pulled.messages.isEmpty()) existingList else mergeMessages(existingList, pulled.messages)
                             val newItems = merged.size - existingList.size
                             val unreadBump = if (state.activeChatId != chat.id && newItems > 0 && !chat.isMuted) newItems else 0
                             val lastTs = merged.lastOrNull()?.timestamp ?: chat.lastActivityAt
@@ -1893,7 +1953,7 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                                         lastActivityAt = maxOf(c.lastActivityAt, lastTs)
                                     ) else c
                                 },
-                                messagesByChat = state.messagesByChat + (chat.id to merged),
+                                messagesByChat = if (pulled.messages.isEmpty()) state.messagesByChat else state.messagesByChat + (chat.id to merged),
                                 friendTypingChatIds = nextFriendTyping,
                                 remoteVibeNotesByChat = state.remoteVibeNotesByChat + (
                                     chat.id to pulled.vibeNotes.map { rv ->
@@ -1925,8 +1985,9 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 if (anyChanged) persistAll()
-                backoffMs = if (anyError) (backoffMs * 2).coerceAtMost(20_000L) else 3400L
-                delay(backoffMs)
+                val baseInterval = if (_uiState.value.activeChat?.isLiveRoom == true) 1_000L else 2_800L
+                backoffMs = if (anyError) (backoffMs * 2).coerceAtMost(15_000L) else baseInterval
+                withTimeoutOrNull(backoffMs) { syncWakeSignal.receive() }
             }
         }
     }
@@ -2053,6 +2114,8 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                 )
             )
         }
+        // Trigger immediate background poll right after sending a message
+        syncWakeSignal.trySend(Unit)
         return true
     }
 

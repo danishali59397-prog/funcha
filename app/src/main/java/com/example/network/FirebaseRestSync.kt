@@ -4,6 +4,7 @@ import com.example.AppConfig
 import com.example.model.ChatMessage
 import com.example.model.LiveRoomConfig
 import com.example.model.MessageJsonCodec
+import com.example.model.MessageKind
 import com.example.model.MessageSender
 import com.example.model.MoodStatus
 import com.example.security.RoomCrypto
@@ -85,8 +86,15 @@ object FirebaseRestSync {
         runCatching {
             val base = sanitizeAndValidateBaseUrl(config.databaseUrl).getOrThrow()
             require(isValidRoomId(config.roomId)) { "Invalid Room ID" }
+            val isAiMsg = message.sender == MessageSender.AI || message.kind == MessageKind.AI_REPLY
             val jsonObj = MessageJsonCodec.encodeMessage(message).apply {
-                if (senderTag.isNotBlank()) put("_peer", senderTag)
+                if (isAiMsg) {
+                    put("senderId", "ai_assistant")
+                    put("senderName", "AI")
+                    put("isAi", true)
+                } else if (senderTag.isNotBlank()) {
+                    put("_peer", senderTag)
+                }
             }
             val enc = RoomCrypto.encrypt(jsonObj.toString(), key)
             val envelope = JSONObject().apply {
@@ -195,6 +203,23 @@ object FirebaseRestSync {
         }
     }
 
+    /** Immediately removes typing node via HTTP DELETE so typing never lingers. */
+    suspend fun clearTyping(
+        config: LiveRoomConfig,
+        peerId: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = sanitizeAndValidateBaseUrl(config.databaseUrl.ifBlank { DEFAULT_DATABASE_URL }).getOrThrow()
+            require(isValidRoomId(config.roomId)) { "Invalid Room ID" }
+            val safePeer = peerId.replace(Regex("[^A-Za-z0-9_-]"), "").take(24).ifBlank { "peer" }
+            val url = "$base/rooms/${config.roomId.trim()}/typing/$safePeer.json"
+            val req = Request.Builder().url(url).delete().build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful && res.code != 404) error("ClearTyping HTTP ${res.code}")
+            }
+        }
+    }
+
     suspend fun pushPresence(
         config: LiveRoomConfig,
         key: SecretKeySpec,
@@ -231,18 +256,25 @@ object FirebaseRestSync {
         val decryptFailures: Int = 0,
         val friendTyping: Boolean = false,
         val notModified: Boolean = false,
-        val etag: String? = null
+        val etag: String? = null,
+        val envelopeFingerprints: Map<String, String> = emptyMap()
     )
 
     suspend fun pullRoom(
         config: LiveRoomConfig,
         key: SecretKeySpec,
         myDeviceTag: String,
-        lastEtag: String? = null
+        lastEtag: String? = null,
+        myFunChatIdTag: String = "",
+        cachedFingerprints: Map<String, String> = emptyMap()
     ): Result<PullResult> = withContext(Dispatchers.IO) {
         runCatching {
-            val base = sanitizeAndValidateBaseUrl(config.databaseUrl).getOrThrow()
+            val base = sanitizeAndValidateBaseUrl(config.databaseUrl.ifBlank { DEFAULT_DATABASE_URL }).getOrThrow()
             require(isValidRoomId(config.roomId)) { "Invalid Room ID" }
+            val safeMyFunChatId = myFunChatIdTag.replace(Regex("[^A-Za-z0-9_-]"), "")
+            fun isSelfPeer(peer: String): Boolean =
+                peer == myDeviceTag || (safeMyFunChatId.isNotBlank() && peer.equals(safeMyFunChatId, ignoreCase = true))
+
             val url = "$base/rooms/${config.roomId.trim()}.json"
             val reqBuilder = Request.Builder()
                 .url(url)
@@ -257,17 +289,19 @@ object FirebaseRestSync {
                         messages = emptyList(),
                         friendMood = null,
                         notModified = true,
-                        etag = lastEtag
+                        etag = lastEtag,
+                        envelopeFingerprints = cachedFingerprints
                     )
                 }
                 if (!res.isSuccessful) error("Room HTTP ${res.code}")
                 val nextEtag = res.header("ETag")
                 val raw = res.body?.string() ?: "null"
                 if (raw == "null" || raw.isBlank()) {
-                    return@use PullResult(emptyList(), null, emptyList(), 0, false, false, nextEtag)
+                    return@use PullResult(emptyList(), null, emptyList(), 0, false, false, nextEtag, emptyMap())
                 }
                 val root = JSONObject(raw)
                 val messages = mutableListOf<ChatMessage>()
+                val nextFingerprints = LinkedHashMap<String, String>(cachedFingerprints.size + 8)
                 var failures = 0
                 root.optJSONObject("messages")?.let { msgsObj ->
                     val keys = msgsObj.keys()
@@ -278,21 +312,35 @@ object FirebaseRestSync {
                         val ct = env.optString("ct", "")
                         val ts = env.optLong("ts", System.currentTimeMillis())
                         if (iv.isBlank() || ct.isBlank()) continue
+                        val fp = "$ts:${ct.hashCode()}:${ct.length}"
+                        nextFingerprints[id] = fp
+                        // Skip AES-256-GCM re-decryption for already-cached unchanged message envelopes
+                        if (cachedFingerprints[id] == fp) continue
                         val dec = RoomCrypto.decrypt(iv, ct, key)
                         if (dec.isSuccess) {
                             val decJson = JSONObject(dec.getOrThrow())
                             val peerTag = decJson.optString("_peer", "")
+                            val isAiPayload = decJson.optBoolean("isAi", false) ||
+                                decJson.optString("senderId", "") == "ai_assistant"
                             val decoded = MessageJsonCodec.decodeMessage(decJson)
                             if (decoded != null) {
-                                val isFromOther = if (peerTag.isNotBlank()) {
-                                    peerTag != myDeviceTag
+                                val normalized = if (isAiPayload || decoded.sender == MessageSender.AI || decoded.kind == MessageKind.AI_REPLY) {
+                                    decoded.copy(
+                                        sender = MessageSender.AI,
+                                        kind = MessageKind.AI_REPLY,
+                                        senderName = decoded.senderName.ifBlank { "AI" }
+                                    )
                                 } else {
-                                    decoded.sender == MessageSender.ME && decoded.senderName != config.displayName
-                                }
-                                val normalized = if (decoded.sender == MessageSender.ME && isFromOther) {
-                                    decoded.copy(sender = MessageSender.FRIEND)
-                                } else {
-                                    decoded
+                                    val isFromOther = if (peerTag.isNotBlank()) {
+                                        !isSelfPeer(peerTag)
+                                    } else {
+                                        decoded.sender == MessageSender.ME && decoded.senderName != config.displayName
+                                    }
+                                    if (decoded.sender == MessageSender.ME && isFromOther) {
+                                        decoded.copy(sender = MessageSender.FRIEND)
+                                    } else {
+                                        decoded
+                                    }
                                 }
                                 messages.add(normalized)
                             }
@@ -317,7 +365,7 @@ object FirebaseRestSync {
                     val keys = moodsObj.keys()
                     while (keys.hasNext()) {
                         val peer = keys.next()
-                        if (peer == myDeviceTag) continue
+                        if (isSelfPeer(peer)) continue
                         val env = moodsObj.optJSONObject(peer) ?: continue
                         val dec = RoomCrypto.decrypt(env.optString("iv"), env.optString("ct"), key)
                         if (dec.isSuccess) {
@@ -331,15 +379,16 @@ object FirebaseRestSync {
                     val keys = typingObj.keys()
                     while (keys.hasNext()) {
                         val peer = keys.next()
-                        if (peer == myDeviceTag) continue
+                        if (isSelfPeer(peer)) continue
                         val env = typingObj.optJSONObject(peer) ?: continue
                         val envTs = env.optLong("ts", 0L)
-                        if (now - envTs > 5_500L) continue
+                        if (envTs <= 0L || now - envTs > 4_000L) continue
                         val dec = RoomCrypto.decrypt(env.optString("iv"), env.optString("ct"), key)
                         if (dec.isSuccess) {
                             runCatching {
                                 val jo = JSONObject(dec.getOrThrow())
-                                if (jo.optBoolean("typing", false) && now - jo.optLong("ts", 0L) <= 5_500L) {
+                                val innerTs = jo.optLong("ts", 0L)
+                                if (jo.optBoolean("typing", false) && innerTs > 0L && now - innerTs <= 4_000L) {
                                     peerTyping = true
                                 }
                             }
@@ -351,7 +400,7 @@ object FirebaseRestSync {
                     val keys = vibesObj.keys()
                     while (keys.hasNext()) {
                         val peer = keys.next()
-                        if (peer == myDeviceTag) continue
+                        if (isSelfPeer(peer)) continue
                         val env = vibesObj.optJSONObject(peer) ?: continue
                         val dec = RoomCrypto.decrypt(env.optString("iv"), env.optString("ct"), key)
                         if (dec.isSuccess) {
@@ -379,7 +428,8 @@ object FirebaseRestSync {
                     decryptFailures = failures,
                     friendTyping = peerTyping,
                     notModified = false,
-                    etag = nextEtag
+                    etag = nextEtag,
+                    envelopeFingerprints = nextFingerprints
                 )
             }
         }
