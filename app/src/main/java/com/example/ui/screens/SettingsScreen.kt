@@ -1,0 +1,615 @@
+package com.example.ui.screens
+
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Backup
+import androidx.compose.material.icons.rounded.DeleteForever
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.PhonelinkSetup
+import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import com.example.model.AiPersona
+import com.example.model.AppSettings
+import com.example.model.AutoClearOption
+import com.example.model.LiveRoomConfig
+import com.example.ui.theme.LocalFunPalette
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SettingsScreen(
+    settings: AppSettings,
+    activeRoomConfig: LiveRoomConfig,
+    syncStatus: String,
+    onOpenConnectSheet: () -> Unit,
+    onDisconnectRoom: () -> Unit,
+    onDeleteFirebaseRoom: () -> Unit,
+    onSaveDefaultFirebaseUrl: (String) -> Unit,
+    onOfflineOnlyChanged: (Boolean) -> Unit,
+    onSaveGeminiKey: (String) -> Unit,
+    onSaveGeminiModelId: (String) -> Unit = {},
+    onSelectPersona: (AiPersona) -> Unit,
+    onSoundEnabledChanged: (Boolean) -> Unit,
+    onAutoClearChanged: (AutoClearOption) -> Unit,
+    onSetPin: (String) -> Unit,
+    onDisablePin: () -> Unit,
+    onExportBackup: suspend (String) -> Result<String> = { Result.failure(IllegalStateException("Backup unavailable")) },
+    onRestoreBackup: suspend (String, String) -> Result<Unit> = { _, _ -> Result.failure(IllegalStateException("Restore unavailable")) },
+    onWipeAllData: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalFunPalette.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var apiKeyDraft by remember(settings.geminiApiKey) { mutableStateOf(settings.geminiApiKey) }
+    var modelIdDraft by remember(settings.geminiModelId) { mutableStateOf(settings.geminiModelId) }
+    var dbUrlDraft by remember(settings.roomConfig.databaseUrl) { mutableStateOf(settings.roomConfig.databaseUrl) }
+    var showPinDialog by remember { mutableStateOf(false) }
+    var pinDraft by remember { mutableStateOf("") }
+    var showWipeConfirm by remember { mutableStateOf(false) }
+    var showDeleteRoomConfirm by remember { mutableStateOf(false) }
+
+    // Encrypted .funchat backup/restore state
+    var showExportDialog by remember { mutableStateOf(false) }
+    var exportPasswordDraft by remember { mutableStateOf("") }
+    var pendingExportPassword by remember { mutableStateOf("") }
+    var showRestoreDialog by remember { mutableStateOf(false) }
+    var restorePasswordDraft by remember { mutableStateOf("") }
+    var pendingRestoreEnvelope by remember { mutableStateOf<String?>(null) }
+    var backupBusy by remember { mutableStateOf(false) }
+    var backupStatus by remember { mutableStateOf<String?>(null) }
+    var backupIsError by remember { mutableStateOf(false) }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri: Uri? ->
+        val pw = pendingExportPassword
+        pendingExportPassword = ""
+        if (uri == null || pw.isBlank()) return@rememberLauncherForActivityResult
+        scope.launch {
+            backupBusy = true
+            backupStatus = null
+            val payloadResult = onExportBackup(pw)
+            payloadResult.fold(
+                onSuccess = { envelope ->
+                    val writeRes = withContext(Dispatchers.IO) {
+                        runCatching {
+                            context.contentResolver.openOutputStream(uri)?.use { out ->
+                                out.write(envelope.toByteArray(Charsets.UTF_8))
+                            } ?: error("Could not open destination file.")
+                        }
+                    }
+                    if (writeRes.isSuccess) {
+                        backupIsError = false
+                        backupStatus = "Encrypted backup (.funchat) saved successfully."
+                    } else {
+                        backupIsError = true
+                        backupStatus = writeRes.exceptionOrNull()?.message ?: "Could not save backup file."
+                    }
+                },
+                onFailure = { err ->
+                    backupIsError = true
+                    backupStatus = err.message ?: "Encryption failed."
+                }
+            )
+            backupBusy = false
+        }
+    }
+
+    val restoreLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val readRes = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        input.readBytes().toString(Charsets.UTF_8)
+                    } ?: error("Could not read selected file.")
+                }
+            }
+            readRes.fold(
+                onSuccess = { text ->
+                    pendingRestoreEnvelope = text
+                    restorePasswordDraft = ""
+                    showRestoreDialog = true
+                },
+                onFailure = { err ->
+                    backupIsError = true
+                    backupStatus = err.message ?: "Could not open backup file."
+                }
+            )
+        }
+    }
+
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Text("⚙️ Settings & Privacy Shield", style = MaterialTheme.typography.headlineSmall)
+        }
+
+        // Connect 2 Phones / Default Firebase URL Card
+        item {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                border = BorderStroke(1.dp, palette.accentGlow.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Rounded.PhonelinkSetup, contentDescription = null, tint = palette.accentGlow)
+                        Text("Live Rooms & Firebase RTDB", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+                    }
+                    Text(
+                        text = if (activeRoomConfig.enabled) {
+                            "Active Room: ${activeRoomConfig.roomId} • $syncStatus\nEnd-to-end AES-256-GCM encrypted before leaving your device."
+                        } else {
+                            "Save a default Firebase RTDB URL once to power Private 1-on-1 Rooms, Join Room, and Fun Group Rooms. Solo @AI always stays strictly local."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = dbUrlDraft,
+                        onValueChange = { dbUrlDraft = it },
+                        label = { Text("Default Firebase RTDB URL") },
+                        placeholder = { Text("https://your-app-default-rtdb.firebaseio.com") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { onSaveDefaultFirebaseUrl(dbUrlDraft) }, modifier = Modifier.weight(1f)) {
+                            Text("Save URL")
+                        }
+                        Button(onClick = onOpenConnectSheet, modifier = Modifier.weight(1f).testTag("open_connect_phones")) {
+                            Text(if (activeRoomConfig.enabled) "Manage Room" else "Quick Connect")
+                        }
+                    }
+                    if (activeRoomConfig.enabled) {
+                        OutlinedButton(onClick = onDisconnectRoom, modifier = Modifier.fillMaxWidth()) {
+                            Text("Disconnect Active Room (Keep Local)")
+                        }
+                    }
+                }
+            }
+        }
+
+        // AI Wingman Engine Card
+        item {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = palette.sparkColor)
+                        Text("@AI Wingman & Opt-In Privacy", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+                    }
+                    Text(
+                        "Regular chats are never uploaded. Only the single message you send with @AI or AI Spark is sent when online mode is active.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Offline-Only AI Mode", style = MaterialTheme.typography.labelLarge)
+                            Text("Uses built-in FunPacks.kt only", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(
+                            checked = settings.offlineOnlyAi,
+                            onCheckedChange = onOfflineOnlyChanged,
+                            modifier = Modifier.testTag("offline_ai_switch")
+                        )
+                    }
+
+                    Text("Default Persona", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        AiPersona.entries.forEach { p ->
+                            FilterChip(
+                                selected = p == settings.defaultPersona,
+                                onClick = { onSelectPersona(p) },
+                                label = { Text("${p.emoji} ${p.label}") }
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = apiKeyDraft,
+                        onValueChange = { apiKeyDraft = it },
+                        label = { Text("Optional Gemini API Key") },
+                        placeholder = { Text("Leave blank for offline FunPacks") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = modelIdDraft,
+                        onValueChange = { modelIdDraft = it },
+                        label = { Text("Gemini Model ID") },
+                        placeholder = { Text("gemini-3.5-flash-lite") },
+                        supportingText = { Text("Try gemini-3.5-flash-lite (default), gemini-helium, or gemini-3.8-flash") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("gemini_model_id_input")
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(onClick = { onSaveGeminiKey(apiKeyDraft) }, modifier = Modifier.weight(1f)) {
+                            Text("Save Key")
+                        }
+                        OutlinedButton(onClick = { onSaveGeminiModelId(modelIdDraft) }, modifier = Modifier.weight(1f)) {
+                            Text("Save Model")
+                        }
+                    }
+                }
+            }
+        }
+
+        // Sound & Local Privacy Controls
+        item {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Rounded.Security, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text("Local Privacy & Sound", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Rounded.VolumeUp, contentDescription = null)
+                            Text("Synthesized Sound Effects", style = MaterialTheme.typography.labelLarge)
+                        }
+                        Switch(checked = settings.soundEnabled, onCheckedChange = onSoundEnabledChanged)
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Icon(Icons.Rounded.Lock, contentDescription = null)
+                                Text("4-Digit App Lock PIN", style = MaterialTheme.typography.labelLarge)
+                            }
+                            Text(
+                                if (settings.pinEnabled) "Active (stored as salted SHA-256 hash)" else "Disabled",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            OutlinedButton(onClick = { pinDraft = ""; showPinDialog = true }) {
+                                Text(if (settings.pinEnabled) "Change" else "Set PIN")
+                            }
+                            if (settings.pinEnabled) {
+                                TextButton(onClick = onDisablePin) { Text("Off") }
+                            }
+                        }
+                    }
+
+                    Text("Auto-Clear Local Messages", style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AutoClearOption.entries.forEach { opt ->
+                            FilterChip(
+                                selected = settings.autoClear == opt,
+                                onClick = { onAutoClearChanged(opt) },
+                                label = { Text(opt.label) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Encrypted Backup & Restore (.funchat) Card (zero-permission SAF)
+        item {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                border = BorderStroke(1.dp, palette.colorScheme.primary.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Rounded.Backup, contentDescription = null, tint = palette.colorScheme.primary)
+                        Text("Encrypted Backup & Restore", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+                    }
+                    Text(
+                        "Export all chats, Memory Wall stars, and preferences into a password-protected AES-256-GCM .funchat file (no storage permission needed).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = {
+                                exportPasswordDraft = ""
+                                backupStatus = null
+                                showExportDialog = true
+                            },
+                            enabled = !backupBusy,
+                            modifier = Modifier.weight(1f).testTag("export_backup_button")
+                        ) {
+                            Icon(Icons.Rounded.Backup, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Text("  Export")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                backupStatus = null
+                                restoreLauncher.launch(arrayOf("*/*"))
+                            },
+                            enabled = !backupBusy,
+                            modifier = Modifier.weight(1f).testTag("restore_backup_button")
+                        ) {
+                            Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Text("  Restore")
+                        }
+                    }
+                    if (backupBusy) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Text("Processing encrypted backup...", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    if (!backupStatus.isNullOrBlank()) {
+                        Text(
+                            text = backupStatus!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (backupIsError) MaterialTheme.colorScheme.error else palette.colorScheme.primary
+                        )
+                    }
+                }
+            }
+        }
+
+        // Danger Zone
+        item {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Data Cleanup", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.error)
+                    if (activeRoomConfig.enabled) {
+                        OutlinedButton(
+                            onClick = { showDeleteRoomConfirm = true },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Delete Active Room from Firebase")
+                        }
+                    }
+                    Button(
+                        onClick = { showWipeConfirm = true },
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                        modifier = Modifier.fillMaxWidth().testTag("wipe_data_button")
+                    ) {
+                        Icon(Icons.Rounded.DeleteForever, contentDescription = null)
+                        Spacer(Modifier.height(0.dp))
+                        Text("  Wipe All Chats & Local Data")
+                    }
+                }
+            }
+        }
+    }
+
+    if (showPinDialog) {
+        AlertDialog(
+            onDismissRequest = { showPinDialog = false },
+            title = { Text("Set 4-Digit App Lock PIN") },
+            text = {
+                OutlinedTextField(
+                    value = pinDraft,
+                    onValueChange = { if (it.length <= 4 && it.all(Char::isDigit)) pinDraft = it },
+                    label = { Text("Enter 4 digits") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onSetPin(pinDraft)
+                        showPinDialog = false
+                    },
+                    enabled = pinDraft.length == 4
+                ) { Text("Save PIN") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPinDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showWipeConfirm) {
+        AlertDialog(
+            onDismissRequest = { showWipeConfirm = false },
+            title = { Text("Wipe All Local Data?") },
+            text = { Text("This clears all local chats, memories, PIN lock, theme preferences, and saved room settings on this phone.") },
+            confirmButton = {
+                Button(
+                    onClick = { onWipeAllData(); showWipeConfirm = false },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text("Wipe Everything") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showWipeConfirm = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showDeleteRoomConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteRoomConfirm = false },
+            title = { Text("Delete Firebase Room Node?") },
+            text = { Text("This removes /rooms/${activeRoomConfig.roomId} from your Firebase Realtime Database.") },
+            confirmButton = {
+                Button(
+                    onClick = { onDeleteFirebaseRoom(); showDeleteRoomConfirm = false },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text("Delete Room") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteRoomConfirm = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showExportDialog) {
+        AlertDialog(
+            onDismissRequest = { showExportDialog = false },
+            title = { Text("Protect Backup (.funchat)") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Choose a strong password to encrypt your chats with AES-256-GCM. You'll need it to restore.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = exportPasswordDraft,
+                        onValueChange = { exportPasswordDraft = it },
+                        label = { Text("Backup Password (min 4 chars)") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("export_backup_password")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingExportPassword = exportPasswordDraft
+                        showExportDialog = false
+                        exportLauncher.launch("funchat_backup.funchat")
+                    },
+                    enabled = exportPasswordDraft.length >= 4
+                ) { Text("Choose File") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showExportDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showRestoreDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                showRestoreDialog = false
+                pendingRestoreEnvelope = null
+            },
+            title = { Text("Unlock Backup File") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Enter the password used when this .funchat backup was created.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = restorePasswordDraft,
+                        onValueChange = { restorePasswordDraft = it },
+                        label = { Text("Backup Password") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("restore_backup_password")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val env = pendingRestoreEnvelope ?: return@Button
+                        val pw = restorePasswordDraft
+                        showRestoreDialog = false
+                        pendingRestoreEnvelope = null
+                        scope.launch {
+                            backupBusy = true
+                            backupStatus = null
+                            val res = onRestoreBackup(env, pw)
+                            res.fold(
+                                onSuccess = {
+                                    backupIsError = false
+                                    backupStatus = "Backup restored! Your chats & memories are back."
+                                },
+                                onFailure = { err ->
+                                    backupIsError = true
+                                    backupStatus = err.message ?: "Incorrect password or corrupted .funchat file."
+                                }
+                            )
+                            backupBusy = false
+                        }
+                    },
+                    enabled = restorePasswordDraft.isNotEmpty()
+                ) { Text("Restore") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showRestoreDialog = false
+                    pendingRestoreEnvelope = null
+                }) { Text("Cancel") }
+            }
+        )
+    }
+}

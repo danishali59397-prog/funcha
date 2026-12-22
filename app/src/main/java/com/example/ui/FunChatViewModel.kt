@@ -1,0 +1,1635 @@
+package com.example.ui
+
+import android.app.Application
+import android.os.Build
+import android.provider.Settings
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.audio.SoundboardSynth
+import com.example.audio.VoiceChangerEngine
+import com.example.data.FunChatStore
+import com.example.data.FunPacks
+import com.example.model.AiPersona
+import com.example.model.AppSettings
+import com.example.model.AutoClearOption
+import com.example.model.BubbleStyle
+import com.example.model.ChatMessage
+import com.example.model.ChatThread
+import com.example.model.ChatType
+import com.example.model.DoodleStroke
+import com.example.model.FunThemeId
+import com.example.model.GhostwriterOption
+import com.example.model.LikelyState
+import com.example.model.LiveRoomConfig
+import com.example.model.MessageEffect
+import com.example.model.MessageKind
+import com.example.model.MessageSender
+import com.example.model.MoodStatus
+import com.example.model.NewsState
+import com.example.model.PollState
+import com.example.model.QuizState
+import com.example.model.SoundEffectType
+import com.example.model.TruthsState
+import com.example.model.TttState
+import com.example.model.UserStats
+import com.example.model.VibeType
+import com.example.model.VoiceNoteState
+import com.example.model.VoicePreset
+import com.example.model.WallpaperId
+import com.example.model.ChecklistItem
+import com.example.model.ChecklistState
+import com.example.model.DedicationState
+import com.example.model.DeliveryStatus
+import com.example.model.GiftState
+import com.example.model.TruthDareCardState
+import com.example.model.VibeNoteEntry
+import com.example.model.WheelState
+import com.example.network.AiWingmanClient
+import com.example.network.FirebaseRestSync
+import com.example.security.PinHasher
+import com.example.security.RoomCrypto
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
+import javax.crypto.spec.SecretKeySpec
+import kotlin.random.Random
+
+data class PinnedMemoryEntry(
+    val chatId: String,
+    val chatName: String,
+    val message: ChatMessage
+)
+
+data class FunChatUiState(
+    val chats: List<ChatThread> = emptyList(),
+    val messagesByChat: Map<String, List<ChatMessage>> = emptyMap(),
+    val activeChatId: String? = null,
+    val searchQuery: String = "",
+    val settings: AppSettings = AppSettings(),
+    val isLoaded: Boolean = false,
+    val isLocked: Boolean = false,
+    val typingChatIds: Set<String> = emptySet(),
+    val boredomAlertChatIds: Set<String> = emptySet(),
+    val selectedEffect: MessageEffect = MessageEffect.NORMAL,
+    val replyTargetByChat: Map<String, ChatMessage?> = emptyMap(),
+    val activeVibe: VibeType? = null,
+    val vibeTriggerKey: Int = 0,
+    val reactionBurstEmoji: String? = null,
+    val reactionBurstKey: Int = 0,
+    val playingSoundId: String? = null,
+    val playingVoiceId: String? = null,
+    val syncStatusByChat: Map<String, String> = emptyMap(),
+    val syncOnlineByChat: Map<String, Boolean> = emptyMap(),
+    val statusBanner: String? = null,
+    val ghostwriterTarget: String? = null,
+    val ghostwriterOptions: List<GhostwriterOption> = emptyList(),
+    val ghostwriterLoading: Boolean = false,
+    val ghostwriterLiveBadge: Boolean = false,
+    val remoteVibeNotesByChat: Map<String, List<VibeNoteEntry>> = emptyMap()
+) {
+    val activeChat: ChatThread?
+        get() = activeChatId?.let { id -> chats.firstOrNull { it.id == id } }
+
+    val activeMessages: List<ChatMessage>
+        get() = activeChatId?.let { messagesByChat[it] } ?: emptyList()
+
+    val activeReplyTarget: ChatMessage?
+        get() = activeChatId?.let { replyTargetByChat[it] }
+
+    val isTypingActive: Boolean
+        get() = activeChatId != null && activeChatId in typingChatIds
+
+    val isBoredomAlertActive: Boolean
+        get() = activeChatId != null && activeChatId in boredomAlertChatIds
+
+    val activeSyncStatus: String
+        get() {
+            val chat = activeChat ?: return "Ready"
+            return when (chat.type) {
+                ChatType.SOLO_AI -> if (settings.offlineOnlyAi || settings.geminiApiKey.isBlank()) "Private Local • Offline" else "Private Local • @AI"
+                ChatType.DEMO_BOT -> "Demo Mode"
+                ChatType.PRIVATE_ROOM, ChatType.GROUP_ROOM -> {
+                    syncStatusByChat[chat.id] ?: if (chat.roomConfig.enabled && chat.roomConfig.databaseUrl.isNotBlank()) {
+                        "Encrypted Room • ${chat.roomConfig.roomId.take(6)}"
+                    } else {
+                        "Offline Room (Set DB URL)"
+                    }
+                }
+            }
+        }
+
+    val isActiveSyncOnline: Boolean
+        get() = activeChatId?.let { syncOnlineByChat[it] } ?: false
+
+    val allPinnedMemories: List<PinnedMemoryEntry>
+        get() = chats.flatMap { chat ->
+            messagesByChat[chat.id].orEmpty()
+                .filter { it.isPinned }
+                .map { msg -> PinnedMemoryEntry(chat.id, chat.name, msg) }
+        }.sortedByDescending { it.message.timestamp }
+
+    val filteredSortedChats: List<ChatThread>
+        get() {
+            val q = searchQuery.trim().lowercase()
+            val matches = if (q.isEmpty()) {
+                chats
+            } else {
+                chats.filter { chat ->
+                    chat.name.lowercase().contains(q) ||
+                        messagesByChat[chat.id].orEmpty().any { it.text.lowercase().contains(q) }
+                }
+            }
+            return matches.sortedWith(
+                compareByDescending<ChatThread> { it.type == ChatType.SOLO_AI }
+                    .thenByDescending { it.isPinned }
+                    .thenByDescending { it.lastActivityAt }
+            )
+        }
+}
+
+class FunChatViewModel(app: Application) : AndroidViewModel(app) {
+
+    private val store = FunChatStore(app.applicationContext)
+    private val safeHandler = CoroutineExceptionHandler { _, throwable ->
+        _uiState.update {
+            it.copy(
+                typingChatIds = emptySet(),
+                ghostwriterLoading = false,
+                statusBanner = "Recovered safely: ${throwable.localizedMessage?.take(60) ?: "oops"}"
+            )
+        }
+    }
+
+    private val _uiState = MutableStateFlow(
+        FunChatUiState(isLocked = FunChatStore.isAppLockEnabledSync(app.applicationContext))
+    )
+    val uiState: StateFlow<FunChatUiState> = _uiState.asStateFlow()
+
+    private var syncJob: Job? = null
+    private val roomKeys = mutableMapOf<String, SecretKeySpec>()
+    private val dryStreaksByChat = mutableMapOf<String, Int>()
+
+    private val deviceTag: String by lazy {
+        val raw = runCatching {
+            Settings.Secure.getString(app.contentResolver, Settings.Secure.ANDROID_ID)
+        }.getOrNull() ?: Build.MODEL
+        raw.replace(Regex("[^A-Za-z0-9]"), "").take(12).ifBlank { "peer" }
+    }
+
+    init {
+        viewModelScope.launch(safeHandler) {
+            val loaded = store.load()
+            loaded.chats.forEach { chat ->
+                if (chat.isLiveRoom) {
+                    deriveRoomKeyOrNull(chat.roomConfig)?.let { roomKeys[chat.id] = it }
+                }
+            }
+            _uiState.update {
+                it.copy(
+                    chats = loaded.chats,
+                    messagesByChat = loaded.messagesByChat,
+                    settings = loaded.settings,
+                    isLoaded = true,
+                    isLocked = loaded.settings.pinEnabled && loaded.settings.pinHash.isNotBlank()
+                )
+            }
+            startMultiRoomSyncLoop()
+        }
+    }
+
+    fun onAppBackgrounded() {
+        VoiceChangerEngine.releaseAll()
+        cleanupVoiceTempDirs()
+        _uiState.update { it.copy(playingVoiceId = null) }
+        val s = _uiState.value.settings
+        val syncLocked = FunChatStore.isAppLockEnabledSync(getApplication())
+        if (syncLocked || (s.pinEnabled && s.pinHash.isNotBlank())) {
+            _uiState.update { it.copy(isLocked = true) }
+        }
+    }
+
+    private fun cleanupVoiceTempDirs() {
+        runCatching {
+            val cache = getApplication<Application>().cacheDir
+            File(cache, "voice_play").deleteRecursively()
+            File(cache, "voice_notes").deleteRecursively()
+        }
+    }
+
+    fun verifyPin(pin: String): Boolean {
+        val s = _uiState.value.settings
+        return PinHasher.verify(pin, s.pinHash, s.pinSalt)
+    }
+
+    fun unlockApp() = _uiState.update { it.copy(isLocked = false) }
+
+    fun setPin(newPin: String) {
+        if (newPin.length != 4 || !newPin.all { it.isDigit() }) return
+        val hashed = PinHasher.createHash(newPin)
+        updateSettings { it.copy(pinEnabled = true, pinHash = hashed.hashHex, pinSalt = hashed.saltB64) }
+        showBanner("App Lock PIN enabled (hashed locally).")
+    }
+
+    fun disablePin() {
+        updateSettings { it.copy(pinEnabled = false, pinHash = "", pinSalt = "") }
+        _uiState.update { it.copy(isLocked = false) }
+        showBanner("App Lock PIN disabled.")
+    }
+
+    fun updateSearchQuery(query: String) {
+        _uiState.update { it.copy(searchQuery = query) }
+    }
+
+    fun openChat(chatId: String) {
+        _uiState.update { state ->
+            val updatedChats = state.chats.map {
+                if (it.id == chatId && it.unreadCount > 0) it.copy(unreadCount = 0) else it
+            }
+            state.copy(
+                chats = updatedChats,
+                activeChatId = chatId,
+                selectedEffect = MessageEffect.NORMAL
+            )
+        }
+        persistAll()
+    }
+
+    fun closeActiveChat() {
+        _uiState.update { it.copy(activeChatId = null, selectedEffect = MessageEffect.NORMAL) }
+    }
+
+    fun createPrivateRoom(
+        friendName: String,
+        dbUrlOverride: String = "",
+        avatarEmoji: String? = null,
+        avatarColorIndex: Int = 1
+    ): ChatThread? {
+        val cleanName = friendName.trim()
+        if (cleanName.isEmpty()) return null
+        val effectiveUrl = dbUrlOverride.trim().ifBlank { _uiState.value.settings.roomConfig.databaseUrl.trim() }
+        val validatedUrl = if (effectiveUrl.isNotBlank()) {
+            FirebaseRestSync.sanitizeAndValidateBaseUrl(effectiveUrl).getOrElse {
+                showBanner(it.message ?: "Invalid Firebase URL")
+                return null
+            }
+        } else ""
+
+        val roomId = RoomCrypto.generateRoomId(12)
+        val passphrase = RoomCrypto.generateRoomId(12)
+        val displayName = _uiState.value.settings.roomConfig.displayName.ifBlank { "You" }
+        val cfg = LiveRoomConfig(
+            enabled = validatedUrl.isNotBlank(),
+            databaseUrl = validatedUrl,
+            roomId = roomId,
+            passphrase = passphrase,
+            displayName = displayName
+        )
+        val thread = ChatThread(
+            id = "chat_${UUID.randomUUID().toString().replace("-", "").take(10)}",
+            name = cleanName,
+            avatarEmoji = avatarEmoji?.takeIf { it.isNotBlank() } ?: cleanName.first().uppercase(),
+            avatarColorIndex = avatarColorIndex,
+            type = ChatType.PRIVATE_ROOM,
+            roomConfig = cfg,
+            stats = UserStats(xp = 15, streakDays = 1)
+        )
+        addThreadWithIntro(
+            thread = thread,
+            intro = if (validatedUrl.isNotBlank()) {
+                "Private AES-256 encrypted room created! Share Room ID: $roomId"
+            } else {
+                "Private room created locally (ID: $roomId). Add your Firebase RTDB URL in Settings to sync live."
+            }
+        )
+        if (validatedUrl.isNotBlank()) {
+            updateSettings { it.copy(roomConfig = it.roomConfig.copy(databaseUrl = validatedUrl)) }
+        }
+        return thread
+    }
+
+    fun createGroupRoom(
+        groupName: String,
+        dbUrlOverride: String = "",
+        avatarEmoji: String? = null,
+        avatarColorIndex: Int = 2
+    ): ChatThread? {
+        val cleanName = groupName.trim()
+        if (cleanName.isEmpty()) return null
+        val effectiveUrl = dbUrlOverride.trim().ifBlank { _uiState.value.settings.roomConfig.databaseUrl.trim() }
+        val validatedUrl = if (effectiveUrl.isNotBlank()) {
+            FirebaseRestSync.sanitizeAndValidateBaseUrl(effectiveUrl).getOrElse {
+                showBanner(it.message ?: "Invalid Firebase URL")
+                return null
+            }
+        } else ""
+
+        val roomId = RoomCrypto.generateRoomId(12)
+        val passphrase = RoomCrypto.generateRoomId(12)
+        val displayName = _uiState.value.settings.roomConfig.displayName.ifBlank { "You" }
+        val cfg = LiveRoomConfig(
+            enabled = validatedUrl.isNotBlank(),
+            databaseUrl = validatedUrl,
+            roomId = roomId,
+            passphrase = passphrase,
+            displayName = displayName
+        )
+        val thread = ChatThread(
+            id = "grp_${UUID.randomUUID().toString().replace("-", "").take(10)}",
+            name = cleanName,
+            avatarEmoji = avatarEmoji?.takeIf { it.isNotBlank() } ?: "🎉",
+            avatarColorIndex = avatarColorIndex,
+            type = ChatType.GROUP_ROOM,
+            roomConfig = cfg,
+            stats = UserStats(xp = 20, streakDays = 1)
+        )
+        addThreadWithIntro(
+            thread = thread,
+            intro = if (validatedUrl.isNotBlank()) {
+                "Fun Group Room ready! Friends join with Room ID: $roomId"
+            } else {
+                "Group room created locally (ID: $roomId). Add a Firebase RTDB URL in Settings to sync 3+ phones."
+            }
+        )
+        if (validatedUrl.isNotBlank()) {
+            updateSettings { it.copy(roomConfig = it.roomConfig.copy(databaseUrl = validatedUrl)) }
+        }
+        return thread
+    }
+
+    fun updateChatAvatar(chatId: String, emoji: String, colorIndex: Int, photoPath: String? = null) {
+        _uiState.update { state ->
+            state.copy(
+                chats = state.chats.map { c ->
+                    if (c.id == chatId) c.copy(
+                        avatarEmoji = emoji.ifBlank { c.avatarEmoji },
+                        avatarColorIndex = colorIndex,
+                        avatarPhotoPath = photoPath
+                    ) else c
+                }
+            )
+        }
+        persistAll()
+        showBanner("Chat avatar updated!")
+    }
+
+    fun joinFriendRoom(
+        label: String,
+        roomId: String,
+        passphrase: String,
+        dbUrlOverride: String = "",
+        isGroup: Boolean = false
+    ): Boolean {
+        val cleanName = label.trim().ifBlank { "Live Room" }
+        val cleanRoomId = roomId.trim()
+        val cleanPass = passphrase.trim()
+        if (!FirebaseRestSync.isValidRoomId(cleanRoomId)) {
+            showBanner("Room ID must be 8–24 letters or numbers.")
+            return false
+        }
+        if (cleanPass.length < 4) {
+            showBanner("Passphrase must be at least 4 characters.")
+            return false
+        }
+        val effectiveUrl = dbUrlOverride.trim().ifBlank { _uiState.value.settings.roomConfig.databaseUrl.trim() }
+        val validatedUrl = if (effectiveUrl.isNotBlank()) {
+            FirebaseRestSync.sanitizeAndValidateBaseUrl(effectiveUrl).getOrElse {
+                showBanner(it.message ?: "Invalid Firebase URL")
+                return false
+            }
+        } else ""
+
+        val displayName = _uiState.value.settings.roomConfig.displayName.ifBlank { "You" }
+        val cfg = LiveRoomConfig(
+            enabled = validatedUrl.isNotBlank(),
+            databaseUrl = validatedUrl,
+            roomId = cleanRoomId,
+            passphrase = cleanPass,
+            displayName = displayName
+        )
+        val thread = ChatThread(
+            id = "join_${UUID.randomUUID().toString().replace("-", "").take(10)}",
+            name = cleanName,
+            avatarEmoji = if (isGroup) "🎉" else "🔒",
+            type = if (isGroup) ChatType.GROUP_ROOM else ChatType.PRIVATE_ROOM,
+            roomConfig = cfg
+        )
+        addThreadWithIntro(
+            thread = thread,
+            intro = if (validatedUrl.isNotBlank()) {
+                "Joined encrypted room $cleanRoomId. Messages sync with AES-256-GCM."
+            } else {
+                "Saved room $cleanRoomId. Add your Firebase RTDB URL in Settings to start live sync."
+            }
+        )
+        if (validatedUrl.isNotBlank()) {
+            updateSettings { it.copy(roomConfig = it.roomConfig.copy(databaseUrl = validatedUrl)) }
+        }
+        _uiState.update { it.copy(activeChatId = thread.id) }
+        return true
+    }
+
+    private fun addThreadWithIntro(thread: ChatThread, intro: String) {
+        if (thread.isLiveRoom) {
+            deriveRoomKeyOrNull(thread.roomConfig)?.let { roomKeys[thread.id] = it }
+        }
+        val sysMsg = ChatMessage(
+            id = newId(),
+            sender = MessageSender.SYSTEM,
+            senderName = "FunChat",
+            text = intro
+        )
+        _uiState.update { state ->
+            state.copy(
+                chats = listOf(thread) + state.chats,
+                messagesByChat = state.messagesByChat + (thread.id to listOf(sysMsg))
+            )
+        }
+        persistAll()
+        startMultiRoomSyncLoop()
+    }
+
+    fun togglePinChat(chatId: String) {
+        _uiState.update { state ->
+            state.copy(chats = state.chats.map {
+                if (it.id == chatId) {
+                    if (it.type == ChatType.SOLO_AI) it else it.copy(isPinned = !it.isPinned)
+                } else it
+            })
+        }
+        persistAll()
+    }
+
+    fun toggleMuteChat(chatId: String) {
+        _uiState.update { state ->
+            state.copy(chats = state.chats.map {
+                if (it.id == chatId) it.copy(isMuted = !it.isMuted) else it
+            })
+        }
+        persistAll()
+    }
+
+    fun clearChatMessages(chatId: String) {
+        _uiState.update { state ->
+            state.copy(
+                messagesByChat = state.messagesByChat + (chatId to emptyList()),
+                replyTargetByChat = state.replyTargetByChat - chatId
+            )
+        }
+        persistAll()
+        showBanner("Chat messages cleared.")
+    }
+
+    fun deleteChat(chatId: String) {
+        val target = _uiState.value.chats.firstOrNull { it.id == chatId } ?: return
+        if (target.type == ChatType.SOLO_AI) {
+            showBanner("Solo @AI Companion stays pinned — use Clear Messages instead.")
+            return
+        }
+        roomKeys.remove(chatId)
+        dryStreaksByChat.remove(chatId)
+        _uiState.update { state ->
+            state.copy(
+                chats = state.chats.filterNot { it.id == chatId },
+                messagesByChat = state.messagesByChat - chatId,
+                replyTargetByChat = state.replyTargetByChat - chatId,
+                syncStatusByChat = state.syncStatusByChat - chatId,
+                syncOnlineByChat = state.syncOnlineByChat - chatId,
+                activeChatId = if (state.activeChatId == chatId) null else state.activeChatId
+            )
+        }
+        persistAll()
+        showBanner("Deleted chat '${target.name}'.")
+    }
+
+    fun updateActiveRoomConfig(config: LiveRoomConfig) {
+        val targetChatId = _uiState.value.activeChatId ?: FunChatStore.DEMO_ZOYA_CHAT_ID
+        val target = _uiState.value.chats.firstOrNull { it.id == targetChatId }
+        if (target == null || target.type == ChatType.SOLO_AI) {
+            // Create a new private room cleanly if invoked from Settings/Home without a live room open
+            updateSettings { it.copy(roomConfig = config) }
+            val thread = ChatThread(
+                id = "chat_${UUID.randomUUID().toString().replace("-", "").take(10)}",
+                name = config.displayName.ifBlank { "Live Room" },
+                avatarEmoji = "🔒",
+                type = ChatType.PRIVATE_ROOM,
+                roomConfig = config
+            )
+            addThreadWithIntro(thread, "Connected to encrypted room ${config.roomId}!")
+            return
+        }
+
+        val updatedConfig = config
+        if (updatedConfig.enabled) {
+            deriveRoomKeyOrNull(updatedConfig)?.let { roomKeys[targetChatId] = it }
+        } else {
+            roomKeys.remove(targetChatId)
+        }
+
+        _uiState.update { state ->
+            state.copy(
+                chats = state.chats.map { c ->
+                    if (c.id == targetChatId) c.copy(
+                        roomConfig = updatedConfig,
+                        type = if (updatedConfig.enabled && c.type == ChatType.DEMO_BOT) ChatType.PRIVATE_ROOM else c.type
+                    ) else c
+                }
+            )
+        }
+        updateSettings { it.copy(roomConfig = it.roomConfig.copy(databaseUrl = updatedConfig.databaseUrl, displayName = updatedConfig.displayName)) }
+        persistAll()
+        startMultiRoomSyncLoop()
+        showBanner(if (updatedConfig.enabled) "Connected to encrypted room ${updatedConfig.roomId}!" else "Room switched to offline mode.")
+    }
+
+    fun disconnectRoom(chatId: String) {
+        roomKeys.remove(chatId)
+        _uiState.update { state ->
+            state.copy(
+                chats = state.chats.map { c ->
+                    if (c.id == chatId) c.copy(roomConfig = c.roomConfig.copy(enabled = false)) else c
+                },
+                syncStatusByChat = state.syncStatusByChat + (chatId to "Demo / Offline"),
+                syncOnlineByChat = state.syncOnlineByChat + (chatId to false)
+            )
+        }
+        persistAll()
+        showBanner("Room disconnected — messages remain saved locally.")
+    }
+
+    fun deleteActiveFirebaseRoom() {
+        val chat = _uiState.value.activeChat ?: _uiState.value.chats.firstOrNull { it.isLiveRoom }
+        if (chat == null || !chat.isLiveRoom) {
+            showBanner("No active Live Room selected to delete.")
+            return
+        }
+        viewModelScope.launch(safeHandler) {
+            val res = FirebaseRestSync.deleteRoom(chat.roomConfig)
+            if (res.isSuccess) {
+                disconnectRoom(chat.id)
+                showBanner("Deleted room node ${chat.roomConfig.roomId} from Firebase.")
+            } else {
+                showBanner("Could not delete room: ${res.exceptionOrNull()?.message ?: "offline"}")
+            }
+        }
+    }
+
+    fun selectEffect(effect: MessageEffect) = _uiState.update { it.copy(selectedEffect = effect) }
+
+    fun setReplyTarget(msg: ChatMessage?) {
+        val chatId = _uiState.value.activeChatId ?: return
+        _uiState.update { it.copy(replyTargetByChat = it.replyTargetByChat + (chatId to msg)) }
+    }
+
+    fun dismissBanner() = _uiState.update { it.copy(statusBanner = null) }
+    fun clearVibeOverlay() = _uiState.update { it.copy(activeVibe = null) }
+
+    fun sendUserText(rawText: String, overrideEffect: MessageEffect? = null) {
+        val chat = _uiState.value.activeChat ?: return
+        val text = rawText.trim()
+        if (text.isEmpty()) return
+
+        val effect = overrideEffect ?: _uiState.value.selectedEffect
+
+        // Solo @AI Chat ALWAYS replies as @AI (strictly local, never synced)
+        if (chat.type == ChatType.SOLO_AI) {
+            val prompt = text.removePrefix("@AI").removePrefix("@ai").trim().ifBlank { text }
+            appendUserMessage(chat.id, text, effect)
+            _uiState.update { it.copy(selectedEffect = MessageEffect.NORMAL, replyTargetByChat = it.replyTargetByChat - chat.id) }
+            summonAiInChat(chat.id, prompt, _uiState.value.settings.defaultPersona)
+            return
+        }
+
+        // Explicit @AI trigger inside any other chat
+        if (text.startsWith("@AI", ignoreCase = true)) {
+            val prompt = text.drop(3).trim().ifBlank { _uiState.value.settings.defaultPersona.hint }
+            appendUserMessage(chat.id, text, effect)
+            _uiState.update { it.copy(selectedEffect = MessageEffect.NORMAL, replyTargetByChat = it.replyTargetByChat - chat.id) }
+            summonAiInChat(chat.id, prompt, _uiState.value.settings.defaultPersona)
+            return
+        }
+
+        appendUserMessage(chat.id, text, effect)
+        _uiState.update { it.copy(selectedEffect = MessageEffect.NORMAL, replyTargetByChat = it.replyTargetByChat - chat.id) }
+
+        // Local per-chat Anti-Boredom Radar
+        if (FunPacks.isDryReply(text)) {
+            val count = (dryStreaksByChat[chat.id] ?: 0) + 1
+            dryStreaksByChat[chat.id] = count
+            if (count >= 2) {
+                _uiState.update { it.copy(boredomAlertChatIds = it.boredomAlertChatIds + chat.id) }
+            }
+        } else {
+            dryStreaksByChat[chat.id] = 0
+            _uiState.update { it.copy(boredomAlertChatIds = it.boredomAlertChatIds - chat.id) }
+        }
+
+        if (chat.type == ChatType.DEMO_BOT) {
+            triggerDemoBotReply(chat.id, text)
+        }
+    }
+
+    private fun appendUserMessage(chatId: String, text: String, effect: MessageEffect) {
+        val state = _uiState.value
+        val chat = state.chats.firstOrNull { it.id == chatId } ?: return
+        val reply = state.replyTargetByChat[chatId]
+        val msg = ChatMessage(
+            id = newId(),
+            sender = MessageSender.ME,
+            senderName = chat.roomConfig.displayName.ifBlank { state.settings.roomConfig.displayName.ifBlank { "You" } },
+            text = text,
+            effect = effect,
+            replyToId = reply?.id,
+            replyPreview = reply?.text?.take(48)
+        )
+        addAndPersist(chatId, msg, xpGain = 8, isMessage = true)
+    }
+
+    fun triggerIcebreaker() {
+        val chatId = _uiState.value.activeChatId ?: return
+        dryStreaksByChat[chatId] = 0
+        _uiState.update { it.copy(boredomAlertChatIds = it.boredomAlertChatIds - chatId) }
+        val msg = ChatMessage(
+            id = newId(),
+            sender = MessageSender.AI,
+            senderName = "@AI Icebreaker",
+            text = FunPacks.icebreakers.random(),
+            kind = MessageKind.AI_REPLY,
+            aiPersona = AiPersona.COACH,
+            sentToLiveAi = false,
+            effect = MessageEffect.TYPEWRITER
+        )
+        addAndPersist(chatId, msg, xpGain = 10)
+    }
+
+    fun summonAi(prompt: String, persona: AiPersona) {
+        val chatId = _uiState.value.activeChatId ?: FunChatStore.SOLO_AI_CHAT_ID
+        summonAiInChat(chatId, prompt, persona)
+    }
+
+    private fun summonAiInChat(chatId: String, prompt: String, persona: AiPersona) {
+        val settings = _uiState.value.settings
+        _uiState.update {
+            it.copy(
+                typingChatIds = it.typingChatIds + chatId,
+                settings = it.settings.copy(defaultPersona = persona)
+            )
+        }
+        viewModelScope.launch(safeHandler) {
+            store.saveSettings(_uiState.value.settings)
+            val result = AiWingmanClient.generateReply(
+                prompt = prompt,
+                persona = persona,
+                apiKey = settings.geminiApiKey,
+                offlineOnly = settings.offlineOnlyAi,
+                modelId = settings.geminiModelId
+            )
+            delay(320)
+            val aiMsg = ChatMessage(
+                id = newId(),
+                sender = MessageSender.AI,
+                senderName = "@AI ${persona.label}",
+                text = result.text,
+                kind = MessageKind.AI_REPLY,
+                aiPersona = persona,
+                sentToLiveAi = result.sentToLiveApi
+            )
+            _uiState.update { it.copy(typingChatIds = it.typingChatIds - chatId) }
+            addAndPersist(chatId, aiMsg, xpGain = 12)
+        }
+    }
+
+    fun openGhostwriterFor(messageText: String) {
+        val settings = _uiState.value.settings
+        _uiState.update {
+            it.copy(
+                ghostwriterTarget = messageText,
+                ghostwriterOptions = emptyList(),
+                ghostwriterLoading = true,
+                ghostwriterLiveBadge = false
+            )
+        }
+        viewModelScope.launch(safeHandler) {
+            val (options, isLive) = AiWingmanClient.generateGhostwriter(
+                sourceMessage = messageText,
+                apiKey = settings.geminiApiKey,
+                offlineOnly = settings.offlineOnlyAi,
+                modelId = settings.geminiModelId
+            )
+            _uiState.update {
+                it.copy(
+                    ghostwriterOptions = options,
+                    ghostwriterLoading = false,
+                    ghostwriterLiveBadge = isLive
+                )
+            }
+        }
+    }
+
+    fun clearGhostwriterTarget() = _uiState.update { it.copy(ghostwriterTarget = null) }
+
+    fun roastOrHypeMessage(targetMsg: ChatMessage, isRoast: Boolean) {
+        val chatId = _uiState.value.activeChatId ?: return
+        val settings = _uiState.value.settings
+        val persona = if (isRoast) AiPersona.ROASTER else AiPersona.COACH
+        _uiState.update { it.copy(typingChatIds = it.typingChatIds + chatId) }
+        viewModelScope.launch(safeHandler) {
+            val result = AiWingmanClient.generateRoastOrHype(
+                targetMessage = targetMsg.text,
+                isRoast = isRoast,
+                apiKey = settings.geminiApiKey,
+                offlineOnly = settings.offlineOnlyAi,
+                modelId = settings.geminiModelId
+            )
+            delay(280)
+            val aiMsg = ChatMessage(
+                id = newId(),
+                sender = MessageSender.AI,
+                senderName = if (isRoast) "@AI Roast" else "@AI Hype",
+                text = result.text,
+                kind = MessageKind.AI_REPLY,
+                aiPersona = persona,
+                sentToLiveAi = result.sentToLiveApi,
+                replyToId = targetMsg.id,
+                replyPreview = targetMsg.text.take(48)
+            )
+            _uiState.update { it.copy(typingChatIds = it.typingChatIds - chatId) }
+            addAndPersist(chatId, aiMsg, xpGain = 10)
+        }
+    }
+
+    fun sendVoiceNote(audioBase64: String, durationMs: Long, preset: VoicePreset) {
+        val chat = _uiState.value.activeChat ?: return
+        if (audioBase64.isBlank()) {
+            showBanner("Voice note too short — hold or speak a bit longer.")
+            return
+        }
+        val msg = ChatMessage(
+            id = newId(),
+            sender = MessageSender.ME,
+            senderName = myDisplayNameFor(chat),
+            text = "${preset.emoji} Voice Note (${(durationMs / 1000L).coerceAtLeast(1)}s • ${preset.label})",
+            kind = MessageKind.VOICE_NOTE,
+            voiceNote = VoiceNoteState(
+                audioBase64 = audioBase64,
+                durationMs = durationMs,
+                preset = preset
+            )
+        )
+        addAndPersist(chat.id, msg, xpGain = 14, isMessage = true)
+    }
+
+    fun updateVoiceNotePreset(msgId: String, preset: VoicePreset) {
+        val chatId = _uiState.value.activeChatId ?: return
+        val msg = _uiState.value.messagesByChat[chatId]?.firstOrNull { it.id == msgId } ?: return
+        val vn = msg.voiceNote ?: return
+        val updated = vn.copy(preset = preset)
+        updateMessage(chatId, msgId) {
+            it.copy(
+                voiceNote = updated,
+                text = "${preset.emoji} Voice Note (${(vn.durationMs / 1000L).coerceAtLeast(1)}s • ${preset.label})"
+            )
+        }
+        if (_uiState.value.playingVoiceId == msgId) {
+            playVoiceNote(msgId, updated, preset)
+        }
+    }
+
+    fun playVoiceNote(msgId: String, voiceNote: VoiceNoteState, preset: VoicePreset) {
+        if (!_uiState.value.settings.soundEnabled) {
+            showBanner("Audio playback is muted in Settings.")
+            return
+        }
+        _uiState.update { it.copy(playingVoiceId = msgId) }
+        VoiceChangerEngine.playBase64(
+            context = getApplication(),
+            audioBase64 = voiceNote.audioBase64,
+            preset = preset,
+            scope = viewModelScope,
+            onFinished = {
+                _uiState.update { if (it.playingVoiceId == msgId) it.copy(playingVoiceId = null) else it }
+            }
+        )
+    }
+
+    fun stopVoicePlayback() {
+        VoiceChangerEngine.stopPlayback()
+        _uiState.update { it.copy(playingVoiceId = null) }
+    }
+
+    fun launchPoll(question: String, options: List<String>) {
+        val chat = _uiState.value.activeChat ?: return
+        val cleanQ = question.trim()
+        val cleanOpts = options.map { it.trim() }.filter { it.isNotEmpty() }.take(4)
+        if (cleanQ.isBlank() || cleanOpts.size < 2) {
+            showBanner("Enter a question and at least 2 poll options.")
+            return
+        }
+        val msg = ChatMessage(
+            id = newId(),
+            sender = MessageSender.ME,
+            senderName = myDisplayNameFor(chat),
+            text = "📊 Poll: $cleanQ",
+            kind = MessageKind.LIVE_POLL,
+            pollState = PollState(question = cleanQ, options = cleanOpts)
+        )
+        addAndPersist(chat.id, msg, xpGain = 12, isGame = true)
+    }
+
+    fun votePoll(msgId: String, optionIdx: Int) {
+        val chatId = _uiState.value.activeChatId ?: return
+        updateMessage(chatId, msgId) { msg ->
+            val poll = msg.pollState ?: return@updateMessage msg
+            if (optionIdx !in poll.options.indices) return@updateMessage msg
+            val nextVotes = poll.votesByOption.toMutableMap()
+            if (poll.myVoteIndex == optionIdx) return@updateMessage msg
+            if (poll.myVoteIndex in poll.options.indices) {
+                val prevCount = (nextVotes[poll.myVoteIndex] ?: 1) - 1
+                if (prevCount <= 0) nextVotes.remove(poll.myVoteIndex) else nextVotes[poll.myVoteIndex] = prevCount
+            }
+            nextVotes[optionIdx] = (nextVotes[optionIdx] ?: 0) + 1
+            msg.copy(pollState = poll.copy(votesByOption = nextVotes, myVoteIndex = optionIdx))
+        }
+        awardXp(chatId, 5)
+    }
+
+    fun updateMyVibeNote(note: String) {
+        val clean = note.trim().take(72)
+        updateSettings { it.copy(myVibeNote = clean) }
+        val liveChats = _uiState.value.chats.filter { it.isLiveRoom }
+        liveChats.forEach { chat ->
+            val key = roomKeys[chat.id] ?: deriveRoomKeyOrNull(chat.roomConfig)?.also { roomKeys[chat.id] = it } ?: return@forEach
+            viewModelScope.launch(safeHandler) {
+                FirebaseRestSync.pushVibeNote(
+                    config = chat.roomConfig,
+                    key = key,
+                    peerId = deviceTag,
+                    displayName = myDisplayNameFor(chat),
+                    note = clean
+                )
+            }
+        }
+        showBanner(if (clean.isBlank()) "Vibe note cleared." else "Vibe note updated!")
+    }
+
+    fun reactToVibeNote(entry: VibeNoteEntry, emoji: String) {
+        val targetChatId = entry.chatId ?: return
+        val chat = _uiState.value.chats.firstOrNull { it.id == targetChatId } ?: return
+        val msg = ChatMessage(
+            id = newId(),
+            sender = MessageSender.ME,
+            senderName = myDisplayNameFor(chat),
+            text = "$emoji Reacted to \"${entry.note.take(36)}\"",
+            effect = MessageEffect.NORMAL
+        )
+        addAndPersist(chat.id, msg, xpGain = 5, isMessage = true)
+        _uiState.update { it.copy(reactionBurstEmoji = emoji, reactionBurstKey = it.reactionBurstKey + 1) }
+        showBanner("Sent $emoji to ${entry.ownerName}!")
+    }
+
+    fun sendGift(gift: GiftState) {
+        val chat = _uiState.value.activeChat ?: return
+        val msg = ChatMessage(
+            id = newId(),
+            sender = MessageSender.ME,
+            senderName = myDisplayNameFor(chat),
+            text = "🎁 ${gift.title}",
+            kind = MessageKind.GIFT_BOX,
+            giftState = gift.copy(opened = false)
+        )
+        addAndPersist(chat.id, msg, xpGain = 15, isMessage = true)
+    }
+
+    fun openGift(msgId: String) {
+        val chatId = _uiState.value.activeChatId ?: return
+        var newlyOpened = false
+        updateMessage(chatId, msgId) { m ->
+            val g = m.giftState ?: return@updateMessage m
+            if (g.opened) return@updateMessage m
+            newlyOpened = true
+            m.copy(giftState = g.copy(opened = true))
+        }
+        if (newlyOpened) {
+            awardXp(chatId, 10)
+            triggerVibeOverlay(VibeType.CONFETTI)
+        }
+    }
+
+    fun sendDedication(dedication: DedicationState) {
+        val chat = _uiState.value.activeChat ?: return
+        val msg = ChatMessage(
+            id = newId(),
+            sender = MessageSender.ME,
+            senderName = myDisplayNameFor(chat),
+            text = "${dedication.moodEmoji} Dedicated: ${dedication.title}",
+            kind = MessageKind.DEDICATION,
+            dedicationState = dedication
+        )
+        addAndPersist(chat.id, msg, xpGain = 12, isMessage = true)
+    }
+
+    fun sendChecklist(title: String, itemTexts: List<String>) {
+        val chat = _uiState.value.activeChat ?: return
+        val cleanTitle = title.trim().ifBlank { "Shared Checklist" }
+        val items = itemTexts.map { it.trim() }.filter { it.isNotEmpty() }.take(6).mapIndexed { i, t ->
+            ChecklistItem(id = "ci_${System.currentTimeMillis()}_$i", text = t, checked = false)
+        }
+        if (items.isEmpty()) {
+            showBanner("Add at least 1 item to your checklist.")
+            return
+        }
+        val msg = ChatMessage(
+            id = newId(),
+            sender = MessageSender.ME,
+            senderName = myDisplayNameFor(chat),
+            text = "☑️ $cleanTitle",
+            kind = MessageKind.CHECKLIST,
+            checklistState = ChecklistState(title = cleanTitle, items = items)
+        )
+        addAndPersist(chat.id, msg, xpGain = 12, isGame = true)
+    }
+
+    fun toggleChecklistItem(msgId: String, itemId: String) {
+        val chatId = _uiState.value.activeChatId ?: return
+        updateMessage(chatId, msgId) { m ->
+            val cl = m.checklistState ?: return@updateMessage m
+            val nextItems = cl.items.map { item ->
+                if (item.id == itemId) item.copy(checked = !item.checked) else item
+            }
+            m.copy(checklistState = cl.copy(items = nextItems))
+        }
+        awardXp(chatId, 3)
+    }
+
+    fun sendTruthDareCard(category: String, prompt: String) {
+        val chat = _uiState.value.activeChat ?: return
+        val msg = ChatMessage(
+            id = newId(),
+            sender = MessageSender.ME,
+            senderName = myDisplayNameFor(chat),
+            text = "[$category] $prompt",
+            kind = MessageKind.TRUTH_DARE_CARD,
+            truthDareState = TruthDareCardState(category = category, prompt = prompt)
+        )
+        addAndPersist(chat.id, msg, xpGain = 10, isGame = true)
+    }
+
+    suspend fun createEncryptedBackupPayload(password: String): Result<String> = withContext(Dispatchers.IO) {
+        val state = _uiState.value
+        val plainJson = store.encodeBackupSnapshot(state.chats, state.messagesByChat, state.settings)
+        RoomCrypto.encryptBackup(plainJson, password)
+    }
+
+    suspend fun restoreFromEncryptedBackup(envelopeText: String, password: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val plainJson = RoomCrypto.decryptBackup(envelopeText, password).getOrThrow()
+            val restored = store.restoreFromBackupJson(plainJson, _uiState.value.settings).getOrThrow()
+            roomKeys.clear()
+            restored.chats.forEach { chat ->
+                if (chat.isLiveRoom) deriveRoomKeyOrNull(chat.roomConfig)?.let { roomKeys[chat.id] = it }
+            }
+            _uiState.update {
+                it.copy(
+                    chats = restored.chats,
+                    messagesByChat = restored.messagesByChat,
+                    settings = restored.settings,
+                    activeChatId = null,
+                    statusBanner = "Restored ${restored.chats.size} chats safely!"
+                )
+            }
+            startMultiRoomSyncLoop()
+        }
+    }
+
+    fun sendVibeBomb(vibe: VibeType) {
+        val chat = _uiState.value.activeChat ?: return
+        val msg = ChatMessage(
+            id = newId(),
+            sender = MessageSender.ME,
+            senderName = myDisplayNameFor(chat),
+            text = "${vibe.emoji} ${vibe.label} Vibe Bomb!",
+            kind = MessageKind.VIBE_BOMB,
+            vibeType = vibe
+        )
+        addAndPersist(chat.id, msg, xpGain = 12)
+        triggerVibeOverlay(vibe)
+    }
+
+    fun triggerVibeOverlay(vibe: VibeType) {
+        _uiState.update { it.copy(activeVibe = vibe, vibeTriggerKey = it.vibeTriggerKey + 1) }
+        if (_uiState.value.settings.soundEnabled) {
+            viewModelScope.launch(safeHandler) { SoundboardSynth.playVibeChime(vibe) }
+        }
+    }
+
+    fun sendSound(sound: SoundEffectType) {
+        val chat = _uiState.value.activeChat ?: return
+        val msg = ChatMessage(
+            id = newId(),
+            sender = MessageSender.ME,
+            senderName = myDisplayNameFor(chat),
+            text = "${sound.emoji} ${sound.label}",
+            kind = MessageKind.SOUND,
+            soundType = sound
+        )
+        addAndPersist(chat.id, msg, xpGain = 10)
+        playSoundEffect(msg.id, sound)
+    }
+
+    fun playSoundEffect(msgId: String, sound: SoundEffectType) {
+        if (!_uiState.value.settings.soundEnabled) {
+            showBanner("Soundboard is muted in Settings.")
+            return
+        }
+        viewModelScope.launch(safeHandler) {
+            _uiState.update { it.copy(playingSoundId = msgId) }
+            SoundboardSynth.playSound(sound)
+            _uiState.update { if (it.playingSoundId == msgId) it.copy(playingSoundId = null) else it }
+        }
+    }
+
+    fun sendDoodle(strokes: List<DoodleStroke>, caption: String) {
+        val chat = _uiState.value.activeChat ?: return
+        val msg = ChatMessage(
+            id = newId(),
+            sender = MessageSender.ME,
+            senderName = myDisplayNameFor(chat),
+            text = caption,
+            kind = MessageKind.DOODLE,
+            doodleStrokes = strokes
+        )
+        addAndPersist(chat.id, msg, xpGain = 18)
+    }
+
+    fun sendPhoto(uriString: String) {
+        val chat = _uiState.value.activeChat ?: return
+        val msg = ChatMessage(
+            id = newId(),
+            sender = MessageSender.ME,
+            senderName = myDisplayNameFor(chat),
+            text = "Shared a photo 📸",
+            kind = MessageKind.PHOTO,
+            photoUri = uriString
+        )
+        addAndPersist(chat.id, msg, xpGain = 10)
+    }
+
+    fun sendBreakingNews(news: NewsState) {
+        val chat = _uiState.value.activeChat ?: return
+        val msg = ChatMessage(
+            id = newId(),
+            sender = MessageSender.ME,
+            senderName = myDisplayNameFor(chat),
+            text = news.headline,
+            kind = MessageKind.BREAKING_NEWS,
+            newsState = news
+        )
+        addAndPersist(chat.id, msg, xpGain = 15)
+    }
+
+    fun launchWheelGame() {
+        val chat = _uiState.value.activeChat ?: return
+        val msg = ChatMessage(
+            id = newId(),
+            sender = MessageSender.ME,
+            senderName = myDisplayNameFor(chat),
+            text = "Spin the Fun Wheel!",
+            kind = MessageKind.GAME_WHEEL,
+            wheelState = WheelState()
+        )
+        addAndPersist(chat.id, msg, xpGain = 15, isGame = true)
+    }
+
+    fun updateWheelResult(msgId: String, idx: Int, label: String, challenge: String) {
+        val chatId = _uiState.value.activeChatId ?: return
+        updateMessage(chatId, msgId) {
+            it.copy(
+                wheelState = WheelState(
+                    selectedIndex = idx,
+                    resultLabel = label,
+                    challengeText = challenge,
+                    spinCount = (it.wheelState?.spinCount ?: 0) + 1
+                )
+            )
+        }
+        awardXp(chatId, 10)
+        triggerVibeOverlay(VibeType.CONFETTI)
+    }
+
+    fun launchTttGame() {
+        val chat = _uiState.value.activeChat ?: return
+        val msg = ChatMessage(
+            id = newId(),
+            sender = MessageSender.ME,
+            senderName = myDisplayNameFor(chat),
+            text = "Tic-Tac-Toe Duel!",
+            kind = MessageKind.GAME_TTT,
+            tttState = TttState()
+        )
+        addAndPersist(chat.id, msg, xpGain = 15, isGame = true)
+    }
+
+    fun playTttMove(msgId: String, cellIdx: Int) {
+        val chat = _uiState.value.activeChat ?: return
+        val current = _uiState.value.messagesByChat[chat.id]?.firstOrNull { it.id == msgId }?.tttState ?: return
+        if (current.winner.isNotEmpty() || current.board.getOrNull(cellIdx) != ' ') return
+        val mark = current.turn.first()
+        val chars = current.board.toCharArray()
+        chars[cellIdx] = mark
+        var board = String(chars)
+        var winner = checkTttWinner(board)
+        var nextTurn = if (mark == 'X') "O" else "X"
+
+        if (!chat.isLiveRoom && winner.isEmpty() && nextTurn == "O") {
+            val emptyCells = board.indices.filter { board[it] == ' ' }
+            if (emptyCells.isNotEmpty()) {
+                val aiCell = emptyCells.random()
+                val aiChars = board.toCharArray()
+                aiChars[aiCell] = 'O'
+                board = String(aiChars)
+                winner = checkTttWinner(board)
+                nextTurn = "X"
+            }
+        }
+        updateMessage(chat.id, msgId) {
+            it.copy(tttState = current.copy(board = board, turn = nextTurn, winner = winner))
+        }
+        if (winner == "X" || winner == "O") {
+            awardXp(chat.id, 20)
+            triggerVibeOverlay(VibeType.CROWN)
+        }
+    }
+
+    fun resetTtt(msgId: String) {
+        val chatId = _uiState.value.activeChatId ?: return
+        updateMessage(chatId, msgId) { it.copy(tttState = TttState()) }
+    }
+
+    fun launchLikelyGame() {
+        val chat = _uiState.value.activeChat ?: return
+        val msg = ChatMessage(
+            id = newId(),
+            sender = MessageSender.ME,
+            senderName = myDisplayNameFor(chat),
+            text = "Who's more likely?",
+            kind = MessageKind.GAME_LIKELY,
+            likelyState = LikelyState(prompt = FunPacks.randomLikelyPrompt())
+        )
+        addAndPersist(chat.id, msg, xpGain = 15, isGame = true)
+    }
+
+    fun voteLikely(msgId: String, vote: String) {
+        val chat = _uiState.value.activeChat ?: return
+        updateMessage(chat.id, msgId) { m ->
+            val st = m.likelyState ?: return@updateMessage m
+            val botVote = if (!chat.isLiveRoom && st.friendVote.isEmpty()) {
+                listOf("ME", "FRIEND", "BOTH").random()
+            } else st.friendVote
+            m.copy(likelyState = st.copy(myVote = vote, friendVote = botVote))
+        }
+        awardXp(chat.id, 8)
+    }
+
+    fun launchQuizGame() {
+        val chat = _uiState.value.activeChat ?: return
+        val msg = ChatMessage(
+            id = newId(),
+            sender = MessageSender.ME,
+            senderName = myDisplayNameFor(chat),
+            text = "Match Quiz!",
+            kind = MessageKind.GAME_QUIZ,
+            quizState = QuizState()
+        )
+        addAndPersist(chat.id, msg, xpGain = 15, isGame = true)
+    }
+
+    fun answerQuiz(msgId: String, optionIdx: Int) {
+        val chatId = _uiState.value.activeChatId ?: return
+        var finishedNow = false
+        updateMessage(chatId, msgId) { m ->
+            val st = m.quizState ?: return@updateMessage m
+            if (st.completed) return@updateMessage m
+            val nextMy = st.myAnswers + optionIdx
+            val nextFriend = st.friendAnswers + Random.nextInt(3)
+            val done = nextMy.size >= 5
+            val pct = if (done) {
+                val matches = nextMy.zip(nextFriend).count { (a, b) -> a == b }
+                (45 + matches * 11).coerceAtMost(100)
+            } else 0
+            if (done) finishedNow = true
+            m.copy(
+                quizState = st.copy(
+                    currentIndex = (st.currentIndex + 1) % FunPacks.quizQuestions.size,
+                    myAnswers = nextMy,
+                    friendAnswers = nextFriend,
+                    completed = done,
+                    matchPercent = pct
+                )
+            )
+        }
+        if (finishedNow) {
+            awardXp(chatId, 25)
+            triggerVibeOverlay(VibeType.CONFETTI)
+        }
+    }
+
+    fun resetQuiz(msgId: String) {
+        val chatId = _uiState.value.activeChatId ?: return
+        updateMessage(chatId, msgId) { it.copy(quizState = QuizState()) }
+    }
+
+    fun launchTruthsGame(state: TruthsState) {
+        val chat = _uiState.value.activeChat ?: return
+        val msg = ChatMessage(
+            id = newId(),
+            sender = MessageSender.ME,
+            senderName = myDisplayNameFor(chat),
+            text = "Two Truths & a Lie",
+            kind = MessageKind.GAME_TRUTHS,
+            truthsState = state
+        )
+        addAndPersist(chat.id, msg, xpGain = 15, isGame = true)
+    }
+
+    fun guessTruth(msgId: String, index: Int) {
+        val chatId = _uiState.value.activeChatId ?: return
+        var right = false
+        updateMessage(chatId, msgId) { m ->
+            val st = m.truthsState ?: return@updateMessage m
+            if (st.guessedIndex >= 0) return@updateMessage m
+            right = index == st.lieIndex
+            m.copy(truthsState = st.copy(guessedIndex = index))
+        }
+        if (right) {
+            awardXp(chatId, 15)
+            triggerVibeOverlay(VibeType.CONFETTI)
+        }
+    }
+
+    fun toggleReaction(msgId: String, emoji: String) {
+        val chatId = _uiState.value.activeChatId ?: return
+        var added = false
+        updateMessage(chatId, msgId) { msg ->
+            val updated = msg.reactions.toMutableMap()
+            if ((updated[emoji] ?: 0) >= 1) {
+                updated.remove(emoji)
+            } else {
+                updated[emoji] = 1
+                added = true
+            }
+            msg.copy(reactions = updated)
+        }
+        if (added) {
+            _uiState.update { it.copy(reactionBurstEmoji = emoji, reactionBurstKey = it.reactionBurstKey + 1) }
+        }
+        awardXp(chatId, 2)
+    }
+
+    fun clearReactionBurst() {
+        _uiState.update { it.copy(reactionBurstEmoji = null) }
+    }
+
+    fun togglePin(msgId: String) {
+        val chatId = _uiState.value.activeChatId ?: return
+        updateMessage(chatId, msgId) { it.copy(isPinned = !it.isPinned) }
+    }
+
+    fun unpinInChat(chatId: String, msgId: String) {
+        updateMessage(chatId, msgId) { it.copy(isPinned = false) }
+    }
+
+    fun markScratchRevealed(msgId: String) {
+        val chatId = _uiState.value.activeChatId ?: return
+        updateMessage(chatId, msgId) { it.copy(scratchRevealed = true) }
+        awardXp(chatId, 6)
+    }
+
+    fun setTheme(themeId: FunThemeId) = updateSettings { it.copy(themeId = themeId) }
+    fun setWallpaper(wallpaperId: WallpaperId) = updateSettings { it.copy(wallpaperId = wallpaperId) }
+    fun setBubbleStyle(style: BubbleStyle) = updateSettings { it.copy(bubbleStyle = style) }
+    fun setDefaultPersona(persona: AiPersona) = updateSettings { it.copy(defaultPersona = persona) }
+    fun setOfflineOnlyAi(offlineOnly: Boolean) = updateSettings { it.copy(offlineOnlyAi = offlineOnly) }
+    fun setGeminiModelId(modelId: String) {
+        val clean = AiWingmanClient.sanitizeModelId(modelId)
+        updateSettings { it.copy(geminiModelId = clean) }
+        showBanner("AI Model set to $clean")
+    }
+    fun setGeminiApiKey(key: String) {
+        updateSettings { it.copy(geminiApiKey = key.trim()) }
+        showBanner(if (key.isBlank()) "Gemini key cleared — using offline FunPacks." else "Optional Gemini key saved locally.")
+    }
+    fun setSoundEnabled(enabled: Boolean) = updateSettings { it.copy(soundEnabled = enabled) }
+
+    fun setDefaultFirebaseUrl(url: String) {
+        val clean = url.trim()
+        if (clean.isNotEmpty()) {
+            val res = FirebaseRestSync.sanitizeAndValidateBaseUrl(clean)
+            if (res.isFailure) {
+                showBanner(res.exceptionOrNull()?.message ?: "Invalid Firebase URL")
+                return
+            }
+            updateSettings { it.copy(roomConfig = it.roomConfig.copy(databaseUrl = res.getOrThrow())) }
+            showBanner("Default Firebase RTDB URL saved.")
+        } else {
+            updateSettings { it.copy(roomConfig = it.roomConfig.copy(databaseUrl = "")) }
+            showBanner("Default Firebase URL cleared.")
+        }
+    }
+
+    fun setAutoClear(option: AutoClearOption) {
+        updateSettings { it.copy(autoClear = option) }
+        val pruned = _uiState.value.messagesByChat.mapValues { (_, list) ->
+            store.pruneExpired(list, option)
+        }
+        _uiState.update { it.copy(messagesByChat = pruned) }
+        persistAll()
+    }
+
+    fun setMyMood(mood: MoodStatus) {
+        updateSettings { it.copy(myMood = mood) }
+        val chat = _uiState.value.activeChat ?: return
+        val key = roomKeys[chat.id]
+        if (chat.isLiveRoom && key != null) {
+            viewModelScope.launch(safeHandler) {
+                FirebaseRestSync.pushMood(chat.roomConfig, key, deviceTag, mood)
+            }
+        }
+    }
+
+    fun wipeAllLocalData() {
+        syncJob?.cancel()
+        roomKeys.clear()
+        dryStreaksByChat.clear()
+        viewModelScope.launch(safeHandler) {
+            store.wipeAll()
+            val now = System.currentTimeMillis()
+            val solo = store.defaultSoloAiThread(now)
+            val emptyMap = mapOf(solo.id to FunPacks.soloAiSeedMessages())
+            store.saveAllChatsAndMessages(listOf(solo), emptyMap)
+            _uiState.update {
+                FunChatUiState(
+                    chats = listOf(solo),
+                    messagesByChat = emptyMap,
+                    activeChatId = null,
+                    settings = AppSettings(),
+                    isLoaded = true,
+                    statusBanner = "All chats & local data wiped (Solo @AI reset)."
+                )
+            }
+        }
+    }
+
+    private fun startMultiRoomSyncLoop() {
+        syncJob?.cancel()
+        syncJob = viewModelScope.launch(safeHandler) {
+            var backoffMs = 3200L
+            while (isActive) {
+                val liveChats = _uiState.value.chats.filter { it.isLiveRoom }
+                if (liveChats.isEmpty()) {
+                    delay(4000L)
+                    continue
+                }
+                var anyError = false
+                for (chat in liveChats) {
+                    val key = roomKeys[chat.id] ?: deriveRoomKeyOrNull(chat.roomConfig)?.also { roomKeys[chat.id] = it } ?: continue
+                    val result = FirebaseRestSync.pullRoom(chat.roomConfig, key, deviceTag)
+                    if (result.isSuccess) {
+                        val pulled = result.getOrThrow()
+                        _uiState.update { state ->
+                            val existingList = state.messagesByChat[chat.id].orEmpty()
+                            val merged = mergeMessages(existingList, pulled.messages)
+                            val newItems = merged.size - existingList.size
+                            val unreadBump = if (state.activeChatId != chat.id && newItems > 0 && !chat.isMuted) newItems else 0
+                            val lastTs = merged.lastOrNull()?.timestamp ?: chat.lastActivityAt
+                            state.copy(
+                                chats = state.chats.map { c ->
+                                    if (c.id == chat.id) c.copy(
+                                        mood = pulled.friendMood ?: c.mood,
+                                        unreadCount = c.unreadCount + unreadBump,
+                                        lastActivityAt = maxOf(c.lastActivityAt, lastTs)
+                                    ) else c
+                                },
+                                messagesByChat = state.messagesByChat + (chat.id to merged),
+                                remoteVibeNotesByChat = state.remoteVibeNotesByChat + (
+                                    chat.id to pulled.vibeNotes.map { rv ->
+                                        VibeNoteEntry(
+                                            id = "${chat.id}_${rv.peerId}",
+                                            ownerName = rv.name,
+                                            avatarEmoji = chat.avatarEmoji,
+                                            note = rv.note,
+                                            isMine = false,
+                                            chatId = chat.id,
+                                            updatedAt = rv.ts
+                                        )
+                                    }
+                                ),
+                                syncOnlineByChat = state.syncOnlineByChat + (chat.id to true),
+                                syncStatusByChat = state.syncStatusByChat + (
+                                    chat.id to if (pulled.decryptFailures > 0) "Passphrase Mismatch" else "Encrypted • ${chat.roomConfig.roomId.take(6)}"
+                                )
+                            )
+                        }
+                    } else {
+                        anyError = true
+                        _uiState.update { state ->
+                            state.copy(
+                                syncOnlineByChat = state.syncOnlineByChat + (chat.id to false),
+                                syncStatusByChat = state.syncStatusByChat + (chat.id to "Offline — retrying")
+                            )
+                        }
+                    }
+                }
+                persistAll()
+                backoffMs = if (anyError) (backoffMs * 2).coerceAtMost(20_000L) else 3200L
+                delay(backoffMs)
+            }
+        }
+    }
+
+    private fun mergeMessages(local: List<ChatMessage>, remote: List<ChatMessage>): List<ChatMessage> {
+        if (remote.isEmpty()) return local
+        val map = LinkedHashMap<String, ChatMessage>()
+        local.forEach { map[it.id] = it }
+        remote.forEach { r ->
+            val existing = map[r.id]
+            map[r.id] = if (existing != null) {
+                // Keep local tap timestamp stable so incoming updates never reorder outgoing messages
+                r.copy(
+                    timestamp = existing.timestamp,
+                    isPinned = existing.isPinned || r.isPinned,
+                    scratchRevealed = existing.scratchRevealed || r.scratchRevealed,
+                    deliveryStatus = DeliveryStatus.SENT,
+                    giftState = when {
+                        existing.giftState != null && r.giftState != null ->
+                            r.giftState.copy(opened = existing.giftState.opened || r.giftState.opened)
+                        else -> r.giftState
+                    }
+                )
+            } else r.copy(deliveryStatus = DeliveryStatus.SENT)
+        }
+        return map.values.sortedWith(compareBy<ChatMessage> { it.timestamp }.thenBy { it.id })
+    }
+
+    private fun addAndPersist(chatId: String, msg: ChatMessage, xpGain: Int = 0, isMessage: Boolean = false, isGame: Boolean = false) {
+        val chat = _uiState.value.chats.firstOrNull { it.id == chatId }
+        val initialStatus = if (chat?.isLiveRoom == true && msg.sender == MessageSender.ME) {
+            DeliveryStatus.SENDING
+        } else {
+            DeliveryStatus.SENT
+        }
+        val stampedMsg = msg.copy(deliveryStatus = initialStatus)
+        // Instant optimistic insert on caller frame (never waits for AES-GCM or network)
+        _uiState.update { state ->
+            val nextMsgs = (state.messagesByChat[chatId].orEmpty() + stampedMsg)
+                .sortedWith(compareBy<ChatMessage> { it.timestamp }.thenBy { it.id })
+            val nextChats = state.chats.map { c ->
+                if (c.id == chatId) {
+                    val bumpUnread = if (state.activeChatId != chatId && stampedMsg.sender == MessageSender.FRIEND && !c.isMuted) 1 else 0
+                    c.copy(
+                        stats = bumpStats(c.stats, xpGain, isMessage, isGame),
+                        lastActivityAt = maxOf(c.lastActivityAt, stampedMsg.timestamp),
+                        unreadCount = c.unreadCount + bumpUnread
+                    )
+                } else c
+            }
+            state.copy(
+                chats = nextChats,
+                messagesByChat = state.messagesByChat + (chatId to nextMsgs)
+            )
+        }
+        persistAll()
+        if (initialStatus == DeliveryStatus.SENDING) {
+            viewModelScope.launch(Dispatchers.IO + safeHandler) {
+                val ok = pushIfLive(chatId, stampedMsg)
+                val finalStatus = if (ok) DeliveryStatus.SENT else DeliveryStatus.QUEUED
+                _uiState.update { state ->
+                    val updatedList = state.messagesByChat[chatId].orEmpty().map { item ->
+                        if (item.id == stampedMsg.id) item.copy(deliveryStatus = finalStatus) else item
+                    }
+                    state.copy(messagesByChat = state.messagesByChat + (chatId to updatedList))
+                }
+                persistAll()
+            }
+        }
+    }
+
+    private fun updateMessage(chatId: String, msgId: String, transform: (ChatMessage) -> ChatMessage) {
+        var updatedMsg: ChatMessage? = null
+        _uiState.update { state ->
+            val list = state.messagesByChat[chatId].orEmpty().map {
+                if (it.id == msgId) {
+                    val u = transform(it)
+                    updatedMsg = u
+                    u
+                } else it
+            }
+            state.copy(messagesByChat = state.messagesByChat + (chatId to list))
+        }
+        persistAll()
+        updatedMsg?.let { u -> viewModelScope.launch(Dispatchers.IO + safeHandler) { pushIfLive(chatId, u) } }
+    }
+
+    private suspend fun pushIfLive(chatId: String, msg: ChatMessage): Boolean {
+        val chat = _uiState.value.chats.firstOrNull { it.id == chatId } ?: return true
+        // STRICT PRIVACY: Solo @AI and Demo Bot NEVER push to Firebase!
+        if (!chat.isLiveRoom || msg.sender == MessageSender.SYSTEM) return true
+        val key = roomKeys[chatId] ?: deriveRoomKeyOrNull(chat.roomConfig)?.also { roomKeys[chatId] = it } ?: return false
+        return FirebaseRestSync.pushMessage(chat.roomConfig, key, msg, senderTag = deviceTag).isSuccess
+    }
+
+    private fun persistAll() {
+        val state = _uiState.value
+        viewModelScope.launch(safeHandler) {
+            store.saveAllChatsAndMessages(state.chats, state.messagesByChat)
+        }
+    }
+
+    private fun updateSettings(transform: (AppSettings) -> AppSettings) {
+        val next = transform(_uiState.value.settings)
+        _uiState.update { it.copy(settings = next) }
+        viewModelScope.launch(safeHandler) { store.saveSettings(next) }
+    }
+
+    private fun awardXp(chatId: String, points: Int) {
+        _uiState.update { state ->
+            state.copy(
+                chats = state.chats.map { c ->
+                    if (c.id == chatId) c.copy(stats = bumpStats(c.stats, points, false, false)) else c
+                }
+            )
+        }
+        persistAll()
+    }
+
+    private fun bumpStats(stats: UserStats, xpGain: Int, isMsg: Boolean, isGame: Boolean): UserStats {
+        val today = System.currentTimeMillis() / (24L * 60L * 60L * 1000L)
+        val streak = when {
+            stats.lastActiveDay == 0L -> stats.streakDays.coerceAtLeast(1)
+            stats.lastActiveDay == today -> stats.streakDays
+            stats.lastActiveDay == today - 1L -> stats.streakDays + 1
+            else -> 1
+        }
+        return stats.copy(
+            xp = stats.xp + xpGain,
+            streakDays = streak,
+            lastActiveDay = today,
+            messagesSent = stats.messagesSent + if (isMsg) 1 else 0,
+            gamesPlayed = stats.gamesPlayed + if (isGame) 1 else 0
+        )
+    }
+
+    private fun triggerDemoBotReply(chatId: String, userText: String) {
+        viewModelScope.launch(safeHandler) {
+            _uiState.update { it.copy(typingChatIds = it.typingChatIds + chatId) }
+            delay(Random.nextLong(650L, 1250L))
+            val reply = ChatMessage(
+                id = newId(),
+                sender = MessageSender.FRIEND,
+                senderName = "Zoya Bot",
+                text = FunPacks.pickBotResponse(userText)
+            )
+            _uiState.update { it.copy(typingChatIds = it.typingChatIds - chatId) }
+            addAndPersist(chatId, reply)
+        }
+    }
+
+    private fun myDisplayNameFor(chat: ChatThread): String =
+        chat.roomConfig.displayName.ifBlank { _uiState.value.settings.roomConfig.displayName.ifBlank { "You" } }
+
+    private fun deriveRoomKeyOrNull(config: LiveRoomConfig): SecretKeySpec? {
+        if (!config.enabled || config.roomId.isBlank() || config.passphrase.length < 4) return null
+        return runCatching { RoomCrypto.deriveKey(config.passphrase, config.roomId) }.getOrNull()
+    }
+
+    private fun checkTttWinner(board: String): String {
+        val wins = listOf(
+            intArrayOf(0, 1, 2), intArrayOf(3, 4, 5), intArrayOf(6, 7, 8),
+            intArrayOf(0, 3, 6), intArrayOf(1, 4, 7), intArrayOf(2, 5, 8),
+            intArrayOf(0, 4, 8), intArrayOf(2, 4, 6)
+        )
+        for (w in wins) {
+            val a = board[w[0]]; val b = board[w[1]]; val c = board[w[2]]
+            if (a != ' ' && a == b && b == c) return a.toString()
+        }
+        return if (board.none { it == ' ' }) "DRAW" else ""
+    }
+
+    private fun showBanner(msg: String) = _uiState.update { it.copy(statusBanner = msg) }
+    private fun newId(): String = "m_" + UUID.randomUUID().toString().replace("-", "").take(12)
+
+    override fun onCleared() {
+        syncJob?.cancel()
+        VoiceChangerEngine.releaseAll()
+        cleanupVoiceTempDirs()
+        super.onCleared()
+    }
+}

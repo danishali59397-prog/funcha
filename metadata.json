@@ -1,0 +1,6 @@
+{
+  "name": "FunChat",
+  "description": "Playful native Android chat app with @AI sidekick, vibe bombs, synthesized soundboard, live doodles, mini-games, themes, and encrypted 2-phone rooms.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

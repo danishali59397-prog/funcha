@@ -1,0 +1,24 @@
+<resources>
+    <string name="app_name">FunChat</string>
+    <string name="tab_chat">Chat</string>
+    <string name="tab_memories">Memories</string>
+    <string name="tab_themes">Themes</string>
+    <string name="tab_settings">Settings</string>
+    <string name="cd_send_message">Send message</string>
+    <string name="cd_ai_spark">AI Wingman</string>
+    <string name="cd_magic_wand">Message effects</string>
+    <string name="cd_vibe_bomb">Vibe bombs</string>
+    <string name="cd_soundboard">Soundboard</string>
+    <string name="cd_doodle">Draw doodle</string>
+    <string name="cd_games">Games arcade</string>
+    <string name="cd_breaking_news">Breaking news card</string>
+    <string name="cd_pick_photo">Pick photo</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_pin_memory">Save to memory wall</string>
+    <string name="cd_unpin_memory">Remove from memory wall</string>
+    <string name="cd_reply">Reply to message</string>
+    <string name="cd_encrypted_room">Encrypted live room</string>
+    <string name="cd_close">Close</string>
+    <string name="cd_undo">Undo stroke</string>
+    <string name="cd_clear">Clear canvas</string>
+</resources>

@@ -1,0 +1,289 @@
+package com.example.network
+
+import com.example.model.ChatMessage
+import com.example.model.LiveRoomConfig
+import com.example.model.MessageJsonCodec
+import com.example.model.MessageSender
+import com.example.model.MoodStatus
+import com.example.security.RoomCrypto
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.net.URI
+import java.util.concurrent.TimeUnit
+import javax.crypto.spec.SecretKeySpec
+
+/**
+ * Lightweight Firebase Realtime Database REST API sync engine.
+ * Encrypts all message payloads, moods, doodles, and game state client-side using
+ * AES-256-GCM before transmission.
+ */
+object FirebaseRestSync {
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .writeTimeout(10, TimeUnit.SECONDS)
+        .build()
+
+    private val jsonType = "application/json; charset=utf-8".toMediaType()
+
+    const val STRICT_RTDB_RULES_SNIPPET: String = """{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "rooms": {
+      "${'$'}roomId": {
+        ".read": "${'$'}roomId.matches(/^[A-Za-z0-9]{12}$/)",
+        ".write": "${'$'}roomId.matches(/^[A-Za-z0-9]{12}$/)",
+        "messages": {
+          "${'$'}msgId": {
+            ".validate": "newData.hasChildren(['iv', 'ct', 'ts']) && newData.child('ct').isString()"
+          }
+        },
+        "moods": {
+          "${'$'}peer": {
+            ".validate": "newData.hasChildren(['iv', 'ct', 'ts'])"
+          }
+        },
+        "vibes": {
+          "${'$'}peer": {
+            ".validate": "newData.hasChildren(['iv', 'ct', 'ts'])"
+          }
+        }
+      }
+    }
+  }
+}"""
+
+    fun sanitizeAndValidateBaseUrl(rawUrl: String): Result<String> = runCatching {
+        val trimmed = rawUrl.trim().trimEnd('/')
+        require(trimmed.startsWith("https://")) { "Database URL must start with https://" }
+        val uri = URI(trimmed)
+        val host = uri.host?.lowercase() ?: error("Invalid host")
+        val isFirebaseHost = host.endsWith(".firebaseio.com") || host.endsWith(".firebasedatabase.app")
+        require(isFirebaseHost) { "Use your *.firebaseio.com or *.firebasedatabase.app URL" }
+        "https://$host"
+    }
+
+    fun isValidRoomId(roomId: String): Boolean {
+        return roomId.trim().matches(Regex("^[A-Za-z0-9]{8,24}$"))
+    }
+
+    suspend fun pushMessage(
+        config: LiveRoomConfig,
+        key: SecretKeySpec,
+        message: ChatMessage,
+        senderTag: String = ""
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = sanitizeAndValidateBaseUrl(config.databaseUrl).getOrThrow()
+            require(isValidRoomId(config.roomId)) { "Invalid Room ID" }
+            val jsonObj = MessageJsonCodec.encodeMessage(message).apply {
+                if (senderTag.isNotBlank()) put("_peer", senderTag)
+            }
+            val enc = RoomCrypto.encrypt(jsonObj.toString(), key)
+            val envelope = JSONObject().apply {
+                put("iv", enc.ivB64)
+                put("ct", enc.ctB64)
+                put("ts", message.timestamp)
+            }
+            val url = "$base/rooms/${config.roomId.trim()}/messages/${message.id}.json"
+            val req = Request.Builder()
+                .url(url)
+                .put(envelope.toString().toRequestBody(jsonType))
+                .build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) error("Sync HTTP ${res.code}")
+            }
+        }
+    }
+
+    suspend fun pushMood(
+        config: LiveRoomConfig,
+        key: SecretKeySpec,
+        peerId: String,
+        mood: MoodStatus
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = sanitizeAndValidateBaseUrl(config.databaseUrl).getOrThrow()
+            require(isValidRoomId(config.roomId)) { "Invalid Room ID" }
+            val safePeer = peerId.replace(Regex("[^A-Za-z0-9_-]"), "").take(24).ifBlank { "peer" }
+            val enc = RoomCrypto.encrypt(mood.name, key)
+            val envelope = JSONObject().apply {
+                put("iv", enc.ivB64)
+                put("ct", enc.ctB64)
+                put("ts", System.currentTimeMillis())
+            }
+            val url = "$base/rooms/${config.roomId.trim()}/moods/$safePeer.json"
+            val req = Request.Builder()
+                .url(url)
+                .put(envelope.toString().toRequestBody(jsonType))
+                .build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) error("Mood HTTP ${res.code}")
+            }
+        }
+    }
+
+    suspend fun pushVibeNote(
+        config: LiveRoomConfig,
+        key: SecretKeySpec,
+        peerId: String,
+        displayName: String,
+        note: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = sanitizeAndValidateBaseUrl(config.databaseUrl).getOrThrow()
+            require(isValidRoomId(config.roomId)) { "Invalid Room ID" }
+            val safePeer = peerId.replace(Regex("[^A-Za-z0-9_-]"), "").take(24).ifBlank { "peer" }
+            val payload = JSONObject().apply {
+                put("name", displayName.take(28))
+                put("note", note.take(90))
+            }.toString()
+            val enc = RoomCrypto.encrypt(payload, key)
+            val envelope = JSONObject().apply {
+                put("iv", enc.ivB64)
+                put("ct", enc.ctB64)
+                put("ts", System.currentTimeMillis())
+            }
+            val url = "$base/rooms/${config.roomId.trim()}/vibes/$safePeer.json"
+            val req = Request.Builder()
+                .url(url)
+                .put(envelope.toString().toRequestBody(jsonType))
+                .build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) error("Vibe HTTP ${res.code}")
+            }
+        }
+    }
+
+    data class RemoteVibeNote(val peerId: String, val name: String, val note: String, val ts: Long)
+
+    data class PullResult(
+        val messages: List<ChatMessage>,
+        val friendMood: MoodStatus?,
+        val vibeNotes: List<RemoteVibeNote> = emptyList(),
+        val decryptFailures: Int
+    )
+
+    suspend fun pullRoom(
+        config: LiveRoomConfig,
+        key: SecretKeySpec,
+        myDeviceTag: String
+    ): Result<PullResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = sanitizeAndValidateBaseUrl(config.databaseUrl).getOrThrow()
+            require(isValidRoomId(config.roomId)) { "Invalid Room ID" }
+            val url = "$base/rooms/${config.roomId.trim()}.json"
+            val req = Request.Builder().url(url).get().build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) error("Room HTTP ${res.code}")
+                val raw = res.body?.string() ?: "null"
+                if (raw == "null" || raw.isBlank()) {
+                    return@use PullResult(emptyList(), null, emptyList(), 0)
+                }
+                val root = JSONObject(raw)
+                val messages = mutableListOf<ChatMessage>()
+                var failures = 0
+                root.optJSONObject("messages")?.let { msgsObj ->
+                    val keys = msgsObj.keys()
+                    while (keys.hasNext()) {
+                        val id = keys.next()
+                        val env = msgsObj.optJSONObject(id) ?: continue
+                        val iv = env.optString("iv", "")
+                        val ct = env.optString("ct", "")
+                        val ts = env.optLong("ts", System.currentTimeMillis())
+                        if (iv.isBlank() || ct.isBlank()) continue
+                        val dec = RoomCrypto.decrypt(iv, ct, key)
+                        if (dec.isSuccess) {
+                            val decJson = JSONObject(dec.getOrThrow())
+                            val peerTag = decJson.optString("_peer", "")
+                            val decoded = MessageJsonCodec.decodeMessage(decJson)
+                            if (decoded != null) {
+                                val isFromOther = if (peerTag.isNotBlank()) {
+                                    peerTag != myDeviceTag
+                                } else {
+                                    decoded.sender == MessageSender.ME && decoded.senderName != config.displayName
+                                }
+                                val normalized = if (decoded.sender == MessageSender.ME && isFromOther) {
+                                    decoded.copy(sender = MessageSender.FRIEND)
+                                } else {
+                                    decoded
+                                }
+                                messages.add(normalized)
+                            }
+                        } else {
+                            failures++
+                            messages.add(
+                                ChatMessage(
+                                    id = id,
+                                    sender = MessageSender.FRIEND,
+                                    senderName = "Encrypted Peer",
+                                    text = "Couldn't decrypt — check Room Secret Passphrase.",
+                                    timestamp = ts,
+                                    decryptError = true
+                                )
+                            )
+                        }
+                    }
+                }
+                var peerMood: MoodStatus? = null
+                root.optJSONObject("moods")?.let { moodsObj ->
+                    val keys = moodsObj.keys()
+                    while (keys.hasNext()) {
+                        val peer = keys.next()
+                        if (peer == myDeviceTag) continue
+                        val env = moodsObj.optJSONObject(peer) ?: continue
+                        val dec = RoomCrypto.decrypt(env.optString("iv"), env.optString("ct"), key)
+                        if (dec.isSuccess) {
+                            peerMood = runCatching { MoodStatus.valueOf(dec.getOrThrow()) }.getOrNull()
+                        }
+                    }
+                }
+                val remoteVibes = mutableListOf<RemoteVibeNote>()
+                root.optJSONObject("vibes")?.let { vibesObj ->
+                    val keys = vibesObj.keys()
+                    while (keys.hasNext()) {
+                        val peer = keys.next()
+                        if (peer == myDeviceTag) continue
+                        val env = vibesObj.optJSONObject(peer) ?: continue
+                        val dec = RoomCrypto.decrypt(env.optString("iv"), env.optString("ct"), key)
+                        if (dec.isSuccess) {
+                            runCatching {
+                                val vo = JSONObject(dec.getOrThrow())
+                                val note = vo.optString("note", "").trim()
+                                if (note.isNotEmpty()) {
+                                    remoteVibes.add(
+                                        RemoteVibeNote(
+                                            peerId = peer,
+                                            name = vo.optString("name", "Friend"),
+                                            note = note,
+                                            ts = env.optLong("ts", System.currentTimeMillis())
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                PullResult(messages.sortedBy { it.timestamp }, peerMood, remoteVibes, failures)
+            }
+        }
+    }
+
+    suspend fun deleteRoom(config: LiveRoomConfig): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = sanitizeAndValidateBaseUrl(config.databaseUrl).getOrThrow()
+            require(isValidRoomId(config.roomId)) { "Invalid Room ID" }
+            val url = "$base/rooms/${config.roomId.trim()}.json"
+            val req = Request.Builder().url(url).delete().build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) error("Delete HTTP ${res.code}")
+            }
+        }
+    }
+}

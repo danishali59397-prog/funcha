@@ -1,0 +1,441 @@
+package com.example.data
+
+import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.example.model.AiPersona
+import com.example.model.AppSettings
+import com.example.model.AutoClearOption
+import com.example.model.BubbleStyle
+import com.example.model.ChatMessage
+import com.example.model.ChatThread
+import com.example.model.ChatType
+import com.example.model.FunThemeId
+import com.example.model.LiveRoomConfig
+import com.example.model.MessageJsonCodec
+import com.example.model.MoodStatus
+import com.example.model.UserStats
+import kotlinx.coroutines.flow.first
+import org.json.JSONArray
+import org.json.JSONObject
+
+private val Context.funChatDataStore by preferencesDataStore(name = "funchat_prefs")
+
+/**
+ * Isolated multi-chat persistence using AndroidX DataStore Preferences.
+ * Stores every ChatThread and its message history keyed strictly by chatId.
+ */
+class FunChatStore(private val context: Context) {
+
+    companion object {
+        const val SOLO_AI_CHAT_ID = "chat_solo_ai"
+        const val DEMO_ZOYA_CHAT_ID = "chat_demo_zoya"
+        private const val LOCK_PREFS_NAME = "funchat_lock_sync"
+        private const val KEY_LOCK_ENABLED = "app_lock_enabled"
+
+        fun isAppLockEnabledSync(context: Context): Boolean = runCatching {
+            context.getSharedPreferences(LOCK_PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_LOCK_ENABLED, false)
+        }.getOrDefault(false)
+
+        fun setAppLockEnabledSync(context: Context, enabled: Boolean) {
+            runCatching {
+                context.getSharedPreferences(LOCK_PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(KEY_LOCK_ENABLED, enabled)
+                    .commit()
+            }
+        }
+    }
+
+    private object Keys {
+        val CHATS = stringPreferencesKey("chats_json")
+        val MESSAGES_BY_CHAT = stringPreferencesKey("messages_by_chat_json")
+        val LEGACY_MESSAGES = stringPreferencesKey("messages_json")
+        val STATS = stringPreferencesKey("stats_json")
+        val THEME_ID = stringPreferencesKey("theme_id")
+        val WALLPAPER_ID = stringPreferencesKey("wallpaper_id")
+        val BUBBLE_STYLE = stringPreferencesKey("bubble_style")
+        val DEFAULT_PERSONA = stringPreferencesKey("default_persona")
+        val OFFLINE_ONLY_AI = booleanPreferencesKey("offline_only_ai")
+        val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
+        val GEMINI_MODEL_ID = stringPreferencesKey("gemini_model_id")
+        val AUTO_CLEAR = stringPreferencesKey("auto_clear")
+        val PIN_ENABLED = booleanPreferencesKey("pin_enabled")
+        val PIN_HASH = stringPreferencesKey("pin_hash")
+        val PIN_SALT = stringPreferencesKey("pin_salt")
+        val MY_MOOD = stringPreferencesKey("my_mood")
+        val MY_VIBE_NOTE = stringPreferencesKey("my_vibe_note")
+        val FRIEND_MOOD = stringPreferencesKey("friend_mood")
+        val SOUND_ENABLED = booleanPreferencesKey("sound_enabled")
+        val ROOM_ENABLED = booleanPreferencesKey("room_enabled")
+        val ROOM_DB_URL = stringPreferencesKey("room_db_url")
+        val ROOM_ID = stringPreferencesKey("room_id")
+        val ROOM_PASS = stringPreferencesKey("room_pass")
+        val DISPLAY_NAME = stringPreferencesKey("display_name")
+        val SEEDED = booleanPreferencesKey("seeded_once")
+        val LAST_XP = intPreferencesKey("last_xp")
+        val LAST_DAY = longPreferencesKey("last_day")
+    }
+
+    data class LoadedSnapshot(
+        val chats: List<ChatThread>,
+        val messagesByChat: Map<String, List<ChatMessage>>,
+        val settings: AppSettings,
+        val stats: UserStats
+    )
+
+    suspend fun load(): LoadedSnapshot {
+        val prefs = context.funChatDataStore.data.first()
+        val settings = AppSettings(
+            themeId = enumOrDefault(prefs[Keys.THEME_ID], FunThemeId.MIDNIGHT_AURORA),
+            wallpaperId = enumOrDefault(prefs[Keys.WALLPAPER_ID], com.example.model.WallpaperId.THEME_DEFAULT),
+            bubbleStyle = enumOrDefault(prefs[Keys.BUBBLE_STYLE], BubbleStyle.MODERN_PILL),
+            defaultPersona = enumOrDefault(prefs[Keys.DEFAULT_PERSONA], AiPersona.ROASTER),
+            offlineOnlyAi = prefs[Keys.OFFLINE_ONLY_AI] ?: false,
+            geminiApiKey = prefs[Keys.GEMINI_API_KEY] ?: "",
+            geminiModelId = prefs[Keys.GEMINI_MODEL_ID] ?: "gemini-3.5-flash-lite",
+            autoClear = enumOrDefault(prefs[Keys.AUTO_CLEAR], AutoClearOption.OFF),
+            pinEnabled = prefs[Keys.PIN_ENABLED] ?: false,
+            pinHash = prefs[Keys.PIN_HASH] ?: "",
+            pinSalt = prefs[Keys.PIN_SALT] ?: "",
+            myMood = enumOrDefault(prefs[Keys.MY_MOOD], MoodStatus.NEED_CHAI),
+            myVibeNote = prefs[Keys.MY_VIBE_NOTE] ?: "Chai craving ☕",
+            friendMood = enumOrDefault(prefs[Keys.FRIEND_MOOD], MoodStatus.DRAMA),
+            soundEnabled = prefs[Keys.SOUND_ENABLED] ?: true,
+            roomConfig = LiveRoomConfig(
+                enabled = prefs[Keys.ROOM_ENABLED] ?: false,
+                databaseUrl = prefs[Keys.ROOM_DB_URL] ?: "",
+                roomId = prefs[Keys.ROOM_ID] ?: "",
+                passphrase = prefs[Keys.ROOM_PASS] ?: "",
+                displayName = prefs[Keys.DISPLAY_NAME] ?: "You"
+            )
+        )
+
+        val rawStats = prefs[Keys.STATS]
+        val stats = rawStats?.let {
+            runCatching {
+                val o = JSONObject(it)
+                UserStats(
+                    xp = o.optInt("xp", 45),
+                    streakDays = o.optInt("streak", 3),
+                    lastActiveDay = o.optLong("day", 0L),
+                    messagesSent = o.optInt("msgs", 0),
+                    gamesPlayed = o.optInt("games", 0)
+                )
+            }.getOrNull()
+        } ?: UserStats()
+
+        val seeded = prefs[Keys.SEEDED] ?: false
+        val savedChats = prefs[Keys.CHATS]?.let(::decodeThreads)
+        val savedByChat = prefs[Keys.MESSAGES_BY_CHAT]?.let(::decodeMessagesByChat)
+
+        val now = System.currentTimeMillis()
+        val finalChats: MutableList<ChatThread>
+        val finalMessages: MutableMap<String, List<ChatMessage>>
+
+        if (savedChats != null && savedByChat != null) {
+            finalChats = savedChats.toMutableList()
+            finalMessages = savedByChat.toMutableMap()
+            // Always guarantee Solo @AI Companion exists
+            if (finalChats.none { it.id == SOLO_AI_CHAT_ID }) {
+                finalChats.add(0, defaultSoloAiThread(now))
+                finalMessages[SOLO_AI_CHAT_ID] = FunPacks.soloAiSeedMessages()
+            }
+        } else {
+            // Fresh launch or migration from single-chat storage
+            val migratedDemoMsgs = prefs[Keys.LEGACY_MESSAGES]?.let(::decodeMessages)
+                ?: FunPacks.demoSeedMessages()
+            val soloMsgs = FunPacks.soloAiSeedMessages()
+
+            finalChats = mutableListOf(
+                defaultSoloAiThread(now),
+                defaultDemoZoyaThread(now, stats, settings.roomConfig, settings.friendMood)
+            )
+            finalMessages = mutableMapOf(
+                SOLO_AI_CHAT_ID to soloMsgs,
+                DEMO_ZOYA_CHAT_ID to migratedDemoMsgs
+            )
+            // Keep existing unread badge crisp on first launch
+            if (!seeded) {
+                val idx = finalChats.indexOfFirst { it.id == DEMO_ZOYA_CHAT_ID }
+                if (idx >= 0) {
+                    finalChats[idx] = finalChats[idx].copy(unreadCount = 1)
+                }
+            }
+        }
+
+        // Apply per-chat auto-clear pruning (never deletes starred Memory Wall items)
+        val prunedMap = finalMessages.mapValues { (_, list) ->
+            pruneExpired(list, settings.autoClear)
+        }
+
+        saveAllChatsAndMessages(finalChats, prunedMap)
+        if (!seeded) {
+            context.funChatDataStore.edit { it[Keys.SEEDED] = true }
+        }
+
+        setAppLockEnabledSync(context, settings.pinEnabled && settings.pinHash.isNotBlank())
+
+        return LoadedSnapshot(
+            chats = finalChats,
+            messagesByChat = prunedMap,
+            settings = settings,
+            stats = stats
+        )
+    }
+
+    fun defaultSoloAiThread(now: Long = System.currentTimeMillis()): ChatThread = ChatThread(
+        id = SOLO_AI_CHAT_ID,
+        name = "Solo @AI",
+        avatarEmoji = "✨",
+        type = ChatType.SOLO_AI,
+        isPinned = true,
+        isMuted = false,
+        unreadCount = 0,
+        mood = MoodStatus.HYPER,
+        stats = UserStats(xp = 25, streakDays = 1),
+        createdAt = now - 300_000L,
+        lastActivityAt = now - 60_000L
+    )
+
+    fun defaultDemoZoyaThread(
+        now: Long = System.currentTimeMillis(),
+        stats: UserStats = UserStats(),
+        roomConfig: LiveRoomConfig = LiveRoomConfig(),
+        friendMood: MoodStatus = MoodStatus.DRAMA
+    ): ChatThread = ChatThread(
+        id = DEMO_ZOYA_CHAT_ID,
+        name = if (roomConfig.enabled) "Live Room" else "Zoya / Dost Bot",
+        avatarEmoji = if (roomConfig.enabled) "🔒" else "Z",
+        type = if (roomConfig.enabled) ChatType.PRIVATE_ROOM else ChatType.DEMO_BOT,
+        isPinned = false,
+        isMuted = false,
+        unreadCount = 0,
+        mood = friendMood,
+        roomConfig = roomConfig,
+        stats = stats,
+        createdAt = now - 900_000L,
+        lastActivityAt = now - 110_000L
+    )
+
+    fun pruneExpired(messages: List<ChatMessage>, option: AutoClearOption): List<ChatMessage> {
+        val windowMs = option.durationMs ?: return messages
+        val cutoff = System.currentTimeMillis() - windowMs
+        return messages.filter { it.timestamp >= cutoff || it.isPinned }
+    }
+
+    suspend fun saveAllChatsAndMessages(
+        chats: List<ChatThread>,
+        messagesByChat: Map<String, List<ChatMessage>>
+    ) {
+        val chatsArr = JSONArray()
+        chats.forEach { chatsArr.put(MessageJsonCodec.encodeThread(it)) }
+
+        val mapObj = JSONObject()
+        messagesByChat.forEach { (chatId, list) ->
+            val arr = JSONArray()
+            list.takeLast(250).forEach { msg ->
+                arr.put(MessageJsonCodec.encodeMessage(msg))
+            }
+            mapObj.put(chatId, arr)
+        }
+
+        context.funChatDataStore.edit { prefs ->
+            prefs[Keys.CHATS] = chatsArr.toString()
+            prefs[Keys.MESSAGES_BY_CHAT] = mapObj.toString()
+        }
+    }
+
+    suspend fun saveStats(stats: UserStats) {
+        val obj = JSONObject().apply {
+            put("xp", stats.xp)
+            put("streak", stats.streakDays)
+            put("day", stats.lastActiveDay)
+            put("msgs", stats.messagesSent)
+            put("games", stats.gamesPlayed)
+        }
+        context.funChatDataStore.edit { prefs ->
+            prefs[Keys.STATS] = obj.toString()
+            prefs[Keys.LAST_XP] = stats.xp
+            prefs[Keys.LAST_DAY] = stats.lastActiveDay
+        }
+    }
+
+    suspend fun saveSettings(settings: AppSettings) {
+        context.funChatDataStore.edit { prefs ->
+            prefs[Keys.THEME_ID] = settings.themeId.name
+            prefs[Keys.WALLPAPER_ID] = settings.wallpaperId.name
+            prefs[Keys.BUBBLE_STYLE] = settings.bubbleStyle.name
+            prefs[Keys.DEFAULT_PERSONA] = settings.defaultPersona.name
+            prefs[Keys.OFFLINE_ONLY_AI] = settings.offlineOnlyAi
+            prefs[Keys.GEMINI_API_KEY] = settings.geminiApiKey
+            prefs[Keys.GEMINI_MODEL_ID] = settings.geminiModelId
+            prefs[Keys.AUTO_CLEAR] = settings.autoClear.name
+            prefs[Keys.PIN_ENABLED] = settings.pinEnabled
+            prefs[Keys.PIN_HASH] = settings.pinHash
+            prefs[Keys.PIN_SALT] = settings.pinSalt
+            prefs[Keys.MY_MOOD] = settings.myMood.name
+            prefs[Keys.MY_VIBE_NOTE] = settings.myVibeNote
+            prefs[Keys.FRIEND_MOOD] = settings.friendMood.name
+            prefs[Keys.SOUND_ENABLED] = settings.soundEnabled
+            prefs[Keys.ROOM_ENABLED] = settings.roomConfig.enabled
+            prefs[Keys.ROOM_DB_URL] = settings.roomConfig.databaseUrl
+            prefs[Keys.ROOM_ID] = settings.roomConfig.roomId
+            prefs[Keys.ROOM_PASS] = settings.roomConfig.passphrase
+            prefs[Keys.DISPLAY_NAME] = settings.roomConfig.displayName
+        }
+        setAppLockEnabledSync(context, settings.pinEnabled && settings.pinHash.isNotBlank())
+    }
+
+    suspend fun wipeAll() {
+        context.funChatDataStore.edit { prefs ->
+            prefs.clear()
+            prefs[Keys.SEEDED] = true
+        }
+        setAppLockEnabledSync(context, false)
+    }
+
+    fun encodeBackupSnapshot(
+        chats: List<ChatThread>,
+        messagesByChat: Map<String, List<ChatMessage>>,
+        settings: AppSettings
+    ): String {
+        val chatsArr = JSONArray().apply {
+            chats.forEach { put(MessageJsonCodec.encodeThread(it)) }
+        }
+        val msgsObj = JSONObject()
+        messagesByChat.forEach { (chatId, list) ->
+            val arr = JSONArray()
+            list.takeLast(250).forEach { arr.put(MessageJsonCodec.encodeMessage(it)) }
+            msgsObj.put(chatId, arr)
+        }
+        val settingsObj = JSONObject().apply {
+            put("themeId", settings.themeId.name)
+            put("wallpaperId", settings.wallpaperId.name)
+            put("bubbleStyle", settings.bubbleStyle.name)
+            put("defaultPersona", settings.defaultPersona.name)
+            put("offlineOnlyAi", settings.offlineOnlyAi)
+            put("geminiModelId", settings.geminiModelId)
+            put("autoClear", settings.autoClear.name)
+            put("myMood", settings.myMood.name)
+            put("myVibeNote", settings.myVibeNote)
+            put("soundEnabled", settings.soundEnabled)
+            put("dbUrl", settings.roomConfig.databaseUrl)
+            put("displayName", settings.roomConfig.displayName)
+        }
+        return JSONObject().apply {
+            put("version", 1)
+            put("exportedAt", System.currentTimeMillis())
+            put("chats", chatsArr)
+            put("messagesByChat", msgsObj)
+            put("settings", settingsObj)
+        }.toString()
+    }
+
+    suspend fun restoreFromBackupJson(
+        rawJson: String,
+        currentSettings: AppSettings
+    ): Result<LoadedSnapshot> = runCatching {
+        val root = JSONObject(rawJson)
+        val chatsArr = root.getJSONArray("chats")
+        val chats = buildList {
+            for (i in 0 until chatsArr.length()) {
+                MessageJsonCodec.decodeThread(chatsArr.getJSONObject(i))?.let { add(it) }
+            }
+        }
+        require(chats.isNotEmpty()) { "Backup contains no chats." }
+        val msgsRoot = root.getJSONObject("messagesByChat")
+        val messagesByChat = mutableMapOf<String, List<ChatMessage>>()
+        val keys = msgsRoot.keys()
+        while (keys.hasNext()) {
+            val cid = keys.next()
+            val arr = msgsRoot.optJSONArray(cid) ?: continue
+            messagesByChat[cid] = buildList {
+                for (i in 0 until arr.length()) {
+                    MessageJsonCodec.decodeMessage(arr.getJSONObject(i))?.let { add(it) }
+                }
+            }
+        }
+        val sObj = root.optJSONObject("settings")
+        val restoredSettings = if (sObj != null) {
+            currentSettings.copy(
+                themeId = enumOrDefault(sObj.optString("themeId"), currentSettings.themeId),
+                wallpaperId = enumOrDefault(sObj.optString("wallpaperId"), currentSettings.wallpaperId),
+                bubbleStyle = enumOrDefault(sObj.optString("bubbleStyle"), currentSettings.bubbleStyle),
+                defaultPersona = enumOrDefault(sObj.optString("defaultPersona"), currentSettings.defaultPersona),
+                offlineOnlyAi = sObj.optBoolean("offlineOnlyAi", currentSettings.offlineOnlyAi),
+                geminiModelId = sObj.optString("geminiModelId", currentSettings.geminiModelId).ifBlank { "gemini-3.5-flash-lite" },
+                autoClear = enumOrDefault(sObj.optString("autoClear"), AutoClearOption.OFF),
+                myMood = enumOrDefault(sObj.optString("myMood"), currentSettings.myMood),
+                myVibeNote = sObj.optString("myVibeNote", currentSettings.myVibeNote),
+                soundEnabled = sObj.optBoolean("soundEnabled", currentSettings.soundEnabled),
+                roomConfig = currentSettings.roomConfig.copy(
+                    databaseUrl = sObj.optString("dbUrl", currentSettings.roomConfig.databaseUrl),
+                    displayName = sObj.optString("displayName", currentSettings.roomConfig.displayName)
+                )
+            )
+        } else currentSettings
+
+        val mutableChats = chats.toMutableList()
+        if (mutableChats.none { it.id == SOLO_AI_CHAT_ID }) {
+            mutableChats.add(0, defaultSoloAiThread())
+            messagesByChat[SOLO_AI_CHAT_ID] = FunPacks.soloAiSeedMessages()
+        }
+        saveAllChatsAndMessages(mutableChats, messagesByChat)
+        saveSettings(restoredSettings)
+        LoadedSnapshot(
+            chats = mutableChats,
+            messagesByChat = messagesByChat,
+            settings = restoredSettings,
+            stats = UserStats()
+        )
+    }
+
+    private fun decodeThreads(raw: String): List<ChatThread> = runCatching {
+        val arr = JSONArray(raw)
+        buildList {
+            for (i in 0 until arr.length()) {
+                val decoded = MessageJsonCodec.decodeThread(arr.getJSONObject(i))
+                if (decoded != null) add(decoded)
+            }
+        }
+    }.getOrDefault(emptyList())
+
+    private fun decodeMessagesByChat(raw: String): Map<String, List<ChatMessage>> = runCatching {
+        val root = JSONObject(raw)
+        val out = mutableMapOf<String, List<ChatMessage>>()
+        val keys = root.keys()
+        while (keys.hasNext()) {
+            val chatId = keys.next()
+            val arr = root.optJSONArray(chatId) ?: continue
+            val list = buildList {
+                for (i in 0 until arr.length()) {
+                    val decoded = MessageJsonCodec.decodeMessage(arr.getJSONObject(i))
+                    if (decoded != null) add(decoded)
+                }
+            }
+            out[chatId] = list
+        }
+        out
+    }.getOrDefault(emptyMap())
+
+    private fun decodeMessages(raw: String): List<ChatMessage> = runCatching {
+        val arr = JSONArray(raw)
+        buildList {
+            for (i in 0 until arr.length()) {
+                val decoded = MessageJsonCodec.decodeMessage(arr.getJSONObject(i))
+                if (decoded != null) add(decoded)
+            }
+        }
+    }.getOrDefault(emptyList())
+
+    private inline fun <reified T : Enum<T>> enumOrDefault(raw: String?, default: T): T {
+        if (raw.isNullOrBlank()) return default
+        return runCatching { enumValueOf<T>(raw) }.getOrDefault(default)
+    }
+}

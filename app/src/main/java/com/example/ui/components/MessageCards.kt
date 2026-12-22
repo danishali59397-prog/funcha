@@ -1,0 +1,1202 @@
+package com.example.ui.components
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Reply
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Replay
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarBorder
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.example.model.BubbleStyle
+import com.example.model.ChatMessage
+import com.example.model.DeliveryStatus
+import com.example.model.DoodleStroke
+import com.example.model.MessageEffect
+import com.example.model.MessageKind
+import com.example.model.MessageSender
+import com.example.model.NewsState
+import com.example.model.PollState
+import com.example.model.SoundEffectType
+import com.example.model.VibeType
+import com.example.model.VoiceNoteState
+import com.example.model.VoicePreset
+import com.example.ui.canvas.AnimatedWaveform
+import com.example.ui.theme.LocalBubbleStyle
+import com.example.ui.theme.LocalFunPalette
+import com.example.ui.theme.bubbleShapeFor
+import kotlinx.coroutines.delay
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.roundToInt
+
+private val quickReactions = listOf("❤️", "😂", "🔥", "😮", "😢", "👍")
+
+@OptIn(ExperimentalLayoutApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+fun ChatMessageRow(
+    message: ChatMessage,
+    playingSoundId: String?,
+    playingVoiceId: String? = null,
+    showSenderName: Boolean = false,
+    onReact: (String) -> Unit,
+    onReply: () -> Unit,
+    onTogglePin: () -> Unit,
+    onOpenGhostwriter: () -> Unit,
+    onRoastThis: () -> Unit = {},
+    onHypeThis: () -> Unit = {},
+    onPlaySound: (SoundEffectType) -> Unit,
+    onPlayVoice: (VoiceNoteState, VoicePreset) -> Unit = { _, _ -> },
+    onStopVoice: () -> Unit = {},
+    onVoicePresetChange: (VoicePreset) -> Unit = {},
+    onPollVote: (Int) -> Unit = {},
+    onOpenGift: () -> Unit = {},
+    onToggleChecklistItem: (String) -> Unit = {},
+    onTriggerVibe: (VibeType) -> Unit,
+    onScratchRevealed: () -> Unit,
+    onWheelSpin: (Int, String, String) -> Unit,
+    onTttMove: (Int) -> Unit,
+    onTttReset: () -> Unit,
+    onLikelyVote: (String) -> Unit,
+    onQuizAnswer: (Int) -> Unit,
+    onQuizReset: () -> Unit,
+    onTruthGuess: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (message.sender == MessageSender.SYSTEM) {
+        SystemBannerChip(text = message.text, modifier = modifier)
+        return
+    }
+
+    val palette = LocalFunPalette.current
+    val bubbleStyle = LocalBubbleStyle.current
+    val isMe = message.sender == MessageSender.ME
+    val isAi = message.sender == MessageSender.AI
+    var showActionBar by remember { mutableStateOf(false) }
+    var swipeOffsetX by remember { mutableFloatStateOf(0f) }
+
+    val bgColor = when {
+        message.decryptError -> MaterialTheme.colorScheme.errorContainer
+        isMe -> palette.myBubble
+        isAi -> palette.aiBubble
+        else -> palette.friendBubble
+    }
+    val fgColor = when {
+        message.decryptError -> MaterialTheme.colorScheme.onErrorContainer
+        isMe -> palette.onMyBubble
+        isAi -> palette.onAiBubble
+        else -> palette.onFriendBubble
+    }
+    val shape = bubbleShapeFor(bubbleStyle, isMe)
+
+    val borderStroke = when (bubbleStyle) {
+        BubbleStyle.COMIC_POP -> BorderStroke(2.dp, if (palette.id.isDark) Color.White.copy(alpha = 0.85f) else Color(0xFF1F1624))
+        BubbleStyle.NEON_GLASS -> BorderStroke(1.2.dp, palette.accentGlow.copy(alpha = 0.65f))
+        BubbleStyle.FLORAL_CORNER -> BorderStroke(1.dp, palette.sparkColor.copy(alpha = 0.45f))
+        else -> if (isAi) BorderStroke(1.dp, palette.sparkColor.copy(alpha = 0.55f)) else null
+    }
+
+    // SLAM spring entrance animation
+    val slamScale = remember(message.id) { Animatable(if (message.effect == MessageEffect.SLAM) 0.5f else 1f) }
+    LaunchedEffect(message.id, message.effect) {
+        if (message.effect == MessageEffect.SLAM) {
+            slamScale.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(dampingRatio = 0.42f, stiffness = Spring.StiffnessMedium)
+            )
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        horizontalAlignment = if (isMe) Alignment.End else Alignment.Start
+    ) {
+        // Sender label + AI badge (always shown for group friends, AI, and non-self bubbles)
+        if (!isMe || isAi || showSenderName) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(start = 6.dp, end = 6.dp, bottom = 2.dp)
+            ) {
+                Text(
+                    text = if (isMe && showSenderName) "You" else message.senderName,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = if (showSenderName && !isMe) FontWeight.Bold else FontWeight.Medium
+                    ),
+                    color = if (isAi) palette.sparkColor else if (showSenderName && !isMe) palette.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (isAi) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (message.sentToLiveAi) {
+                            palette.sparkColor.copy(alpha = 0.22f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        }
+                    ) {
+                        Text(
+                            text = if (message.sentToLiveAi) "Sent to AI" else "Offline FunPack",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (message.sentToLiveAi) palette.sparkColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .offset { IntOffset(swipeOffsetX.roundToInt(), 0) }
+                .pointerInput(message.id) {
+                    detectHorizontalDragGestures(
+                        onDragEnd = {
+                            if (swipeOffsetX > 85f) onReply()
+                            swipeOffsetX = 0f
+                        },
+                        onDragCancel = { swipeOffsetX = 0f },
+                        onHorizontalDrag = { _, dragAmount ->
+                            swipeOffsetX = (swipeOffsetX + dragAmount).coerceIn(0f, 110f)
+                        }
+                    )
+                }
+        ) {
+            // Comic pop offset shadow
+            if (bubbleStyle == BubbleStyle.COMIC_POP) {
+                Surface(
+                    shape = shape,
+                    color = if (palette.id.isDark) palette.accentGlow.copy(alpha = 0.4f) else Color(0xFF1F1624).copy(alpha = 0.25f),
+                    modifier = Modifier
+                        .matchParentSize()
+                        .offset(x = 4.dp, y = 4.dp)
+                ) {}
+            }
+
+            Surface(
+                shape = shape,
+                color = if (bubbleStyle == BubbleStyle.NEON_GLASS) bgColor.copy(alpha = 0.78f) else bgColor,
+                border = borderStroke,
+                tonalElevation = if (isMe) 2.dp else 1.dp,
+                modifier = Modifier
+                    .widthIn(max = 305.dp)
+                    .scale(slamScale.value)
+                    .then(
+                        if (bubbleStyle == BubbleStyle.STITCHED_RIBBON) {
+                            Modifier.drawWithContent {
+                                drawContent()
+                                val inset = 4.dp.toPx()
+                                drawRoundRect(
+                                    color = fgColor.copy(alpha = 0.42f),
+                                    topLeft = Offset(inset, inset),
+                                    size = Size(
+                                        (size.width - inset * 2).coerceAtLeast(1f),
+                                        (size.height - inset * 2).coerceAtLeast(1f)
+                                    ),
+                                    cornerRadius = CornerRadius(12.dp.toPx(), 12.dp.toPx()),
+                                    style = Stroke(
+                                        width = 1.2.dp.toPx(),
+                                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 7f))
+                                    )
+                                )
+                            }
+                        } else Modifier
+                    )
+                    .combinedClickable(
+                        onClick = { showActionBar = !showActionBar },
+                        onLongClick = { showActionBar = true },
+                        onDoubleClick = { onReact("❤️") }
+                    )
+                    .testTag("message_bubble_${message.id}")
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp)) {
+                    // Reply quote strip
+                    if (!message.replyPreview.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color.Black.copy(alpha = 0.14f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Rounded.Reply,
+                                    contentDescription = null,
+                                    tint = fgColor.copy(alpha = 0.8f),
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = message.replyPreview,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = fgColor.copy(alpha = 0.85f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    // Body by message kind
+                    when (message.kind) {
+                        MessageKind.VIBE_BOMB -> {
+                            val vibe = message.vibeType ?: VibeType.CONFETTI
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier
+                                    .clickable { onTriggerVibe(vibe) }
+                                    .padding(vertical = 2.dp)
+                            ) {
+                                Text(vibe.emoji, fontSize = 30.sp)
+                                Column {
+                                    Text(
+                                        text = "${vibe.label} Vibe Bomb!",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = fgColor
+                                    )
+                                    Text(
+                                        text = "Tap to replay explosion",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = fgColor.copy(alpha = 0.78f)
+                                    )
+                                }
+                            }
+                        }
+
+                        MessageKind.SOUND -> {
+                            val sound = message.soundType ?: SoundEffectType.BADUM_TSS
+                            val isPlaying = playingSoundId == message.id
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier
+                                    .clickable { onPlaySound(sound) }
+                                    .padding(vertical = 2.dp)
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = fgColor.copy(alpha = 0.16f),
+                                    modifier = Modifier.size(44.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            if (isPlaying) Icons.Rounded.VolumeUp else Icons.Rounded.PlayArrow,
+                                            contentDescription = "Play ${sound.label}",
+                                            tint = fgColor
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "${sound.emoji} ${sound.label}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = fgColor
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    AnimatedWaveform(
+                                        isPlaying = isPlaying,
+                                        barColor = fgColor,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(22.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        MessageKind.DOODLE -> {
+                            DoodleReplayCard(
+                                strokes = message.doodleStrokes,
+                                caption = message.text,
+                                fgColor = fgColor
+                            )
+                        }
+
+                        MessageKind.BREAKING_NEWS -> {
+                            message.newsState?.let { news ->
+                                BreakingNewsCardContent(news = news)
+                            } ?: Text(message.text, color = fgColor, style = MaterialTheme.typography.bodyLarge)
+                        }
+
+                        MessageKind.GAME_WHEEL -> {
+                            message.wheelState?.let { state ->
+                                SpinWheelCard(
+                                    state = state,
+                                    onSpinResult = onWheelSpin
+                                )
+                            }
+                        }
+
+                        MessageKind.GAME_TTT -> {
+                            message.tttState?.let { state ->
+                                TicTacToeCard(
+                                    state = state,
+                                    onCellTap = onTttMove,
+                                    onReset = onTttReset
+                                )
+                            }
+                        }
+
+                        MessageKind.GAME_LIKELY -> {
+                            message.likelyState?.let { state ->
+                                LikelyVoteCard(
+                                    state = state,
+                                    fgColor = fgColor,
+                                    onVote = onLikelyVote
+                                )
+                            }
+                        }
+
+                        MessageKind.GAME_QUIZ -> {
+                            message.quizState?.let { state ->
+                                MatchQuizCard(
+                                    state = state,
+                                    fgColor = fgColor,
+                                    onAnswer = onQuizAnswer,
+                                    onReset = onQuizReset
+                                )
+                            }
+                        }
+
+                        MessageKind.GAME_TRUTHS -> {
+                            message.truthsState?.let { state ->
+                                TwoTruthsCard(
+                                    state = state,
+                                    fgColor = fgColor,
+                                    onGuess = onTruthGuess
+                                )
+                            }
+                        }
+
+                        MessageKind.PHOTO -> {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                AsyncImage(
+                                    model = message.photoUri,
+                                    contentDescription = message.text.ifBlank { "Shared photo" },
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(190.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                )
+                                if (message.text.isNotBlank()) {
+                                    Text(message.text, style = MaterialTheme.typography.bodyMedium, color = fgColor)
+                                }
+                            }
+                        }
+
+                        MessageKind.VOICE_NOTE -> {
+                            message.voiceNote?.let { vn ->
+                                VoiceNoteCardContent(
+                                    voiceNote = vn,
+                                    isPlaying = playingVoiceId == message.id,
+                                    fgColor = fgColor,
+                                    onPlay = { preset -> onPlayVoice(vn, preset) },
+                                    onStop = onStopVoice,
+                                    onPresetChange = onVoicePresetChange
+                                )
+                            } ?: Text(message.text, style = MaterialTheme.typography.bodyMedium, color = fgColor)
+                        }
+
+                        MessageKind.LIVE_POLL -> {
+                            message.pollState?.let { poll ->
+                                LivePollCardContent(
+                                    poll = poll,
+                                    fgColor = fgColor,
+                                    accentColor = palette.sparkColor,
+                                    onVote = onPollVote
+                                )
+                            } ?: Text(message.text, style = MaterialTheme.typography.bodyMedium, color = fgColor)
+                        }
+
+                        MessageKind.GIFT_BOX -> {
+                            message.giftState?.let { gift ->
+                                GiftBoxCardContent(
+                                    gift = gift,
+                                    fgColor = fgColor,
+                                    accentColor = palette.sparkColor,
+                                    onOpen = onOpenGift
+                                )
+                            } ?: Text(message.text, style = MaterialTheme.typography.bodyMedium, color = fgColor)
+                        }
+
+                        MessageKind.DEDICATION -> {
+                            message.dedicationState?.let { ded ->
+                                DedicationCardContent(
+                                    dedication = ded,
+                                    fgColor = fgColor
+                                )
+                            } ?: Text(message.text, style = MaterialTheme.typography.bodyMedium, color = fgColor)
+                        }
+
+                        MessageKind.CHECKLIST -> {
+                            message.checklistState?.let { cl ->
+                                ChecklistCardContent(
+                                    checklist = cl,
+                                    fgColor = fgColor,
+                                    accentColor = palette.sparkColor,
+                                    onToggleItem = onToggleChecklistItem
+                                )
+                            } ?: Text(message.text, style = MaterialTheme.typography.bodyMedium, color = fgColor)
+                        }
+
+                        MessageKind.TRUTH_DARE_CARD -> {
+                            message.truthDareState?.let { td ->
+                                TruthDareCardContent(
+                                    card = td,
+                                    fgColor = fgColor,
+                                    accentColor = palette.sparkColor
+                                )
+                            } ?: Text(message.text, style = MaterialTheme.typography.bodyMedium, color = fgColor)
+                        }
+
+                        else -> {
+                            StyledTextMessageBody(
+                                message = message,
+                                fgColor = fgColor,
+                                onScratchRevealed = onScratchRevealed
+                            )
+                        }
+                    }
+
+                    // Footer: timestamp + pin mark
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.align(Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (message.effect != MessageEffect.NORMAL && message.kind == MessageKind.TEXT) {
+                            Text(
+                                text = message.effect.emoji,
+                                fontSize = 10.sp
+                            )
+                        }
+                        if (message.isPinned) {
+                            Icon(
+                                Icons.Rounded.Star,
+                                contentDescription = "Pinned memory",
+                                tint = palette.sparkColor,
+                                modifier = Modifier.size(12.dp)
+                            )
+                        }
+                        Text(
+                            text = formatClock(message.timestamp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = fgColor.copy(alpha = 0.68f)
+                        )
+                        if (isMe) {
+                            val statusLabel = when (message.deliveryStatus) {
+                                DeliveryStatus.SENDING -> "Sending…"
+                                DeliveryStatus.QUEUED -> "Queued"
+                                DeliveryStatus.SENT -> "✓"
+                            }
+                            Text(
+                                text = statusLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (message.deliveryStatus == DeliveryStatus.QUEUED) {
+                                    palette.sparkColor
+                                } else {
+                                    fgColor.copy(alpha = 0.65f)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Decorative outer corner accents for Floral Corner & Stitched Ribbon
+            if (bubbleStyle == BubbleStyle.FLORAL_CORNER) {
+                Text(
+                    text = if (isMe) "🌸" else "🌿",
+                    fontSize = 13.sp,
+                    modifier = Modifier
+                        .align(if (isMe) Alignment.TopEnd else Alignment.TopStart)
+                        .offset(x = if (isMe) 6.dp else (-6).dp, y = (-6).dp)
+                )
+            } else if (bubbleStyle == BubbleStyle.STITCHED_RIBBON) {
+                Text(
+                    text = "✨",
+                    fontSize = 11.sp,
+                    modifier = Modifier
+                        .align(if (isMe) Alignment.TopStart else Alignment.TopEnd)
+                        .offset(x = if (isMe) (-5).dp else 5.dp, y = (-5).dp)
+                )
+            }
+        }
+
+        // Reaction pills row
+        if (message.reactions.isNotEmpty()) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.padding(top = 2.dp, start = 6.dp, end = 6.dp)
+            ) {
+                message.reactions.forEach { (emoji, count) ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                        border = BorderStroke(1.dp, palette.borderColor.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .clickable { onReact(emoji) }
+                            .padding(vertical = 1.dp)
+                    ) {
+                        Text(
+                            text = if (count > 1) "$emoji $count" else emoji,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Quick action bar on tap/long-press
+        AnimatedVisibility(visible = showActionBar) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
+                tonalElevation = 6.dp,
+                border = BorderStroke(1.dp, palette.borderColor.copy(alpha = 0.55f)),
+                modifier = Modifier.padding(top = 4.dp)
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        quickReactions.forEach { emoji ->
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        onReact(emoji)
+                                        showActionBar = false
+                                    }
+                            ) {
+                                Text(emoji, fontSize = 19.sp)
+                            }
+                        }
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.horizontalScroll(rememberScrollState())
+                    ) {
+                        IconButton(onClick = { onReply(); showActionBar = false }) {
+                            Icon(Icons.AutoMirrored.Rounded.Reply, contentDescription = "Reply")
+                        }
+                        IconButton(onClick = { onTogglePin(); showActionBar = false }) {
+                            Icon(
+                                if (message.isPinned) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                                contentDescription = if (message.isPinned) "Unpin" else "Pin to Memory Wall",
+                                tint = if (message.isPinned) palette.sparkColor else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        if (!isMe && message.text.isNotBlank()) {
+                            IconButton(onClick = { onOpenGhostwriter(); showActionBar = false }) {
+                                Icon(
+                                    Icons.Rounded.AutoAwesome,
+                                    contentDescription = "Reply Ghostwriter",
+                                    tint = palette.sparkColor
+                                )
+                            }
+                        }
+                        if (message.text.isNotBlank() && message.kind != MessageKind.GAME_TTT && message.kind != MessageKind.GAME_WHEEL) {
+                            FilterChip(
+                                selected = false,
+                                onClick = { onRoastThis(); showActionBar = false },
+                                label = { Text("🔥 Roast This", style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.testTag("action_roast_${message.id}")
+                            )
+                            FilterChip(
+                                selected = false,
+                                onClick = { onHypeThis(); showActionBar = false },
+                                label = { Text("💖 Hype This", style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.testTag("action_hype_${message.id}")
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SystemBannerChip(text: String, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+            border = BorderStroke(1.dp, LocalFunPalette.current.borderColor.copy(alpha = 0.4f))
+        ) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun StyledTextMessageBody(
+    message: ChatMessage,
+    fgColor: Color,
+    onScratchRevealed: () -> Unit
+) {
+    when (message.effect) {
+        MessageEffect.SLAM -> {
+            Text(
+                text = message.text,
+                style = MaterialTheme.typography.headlineSmall.copy(
+                    fontWeight = FontWeight.ExtraBold,
+                    lineHeight = 28.sp
+                ),
+                color = fgColor
+            )
+        }
+        MessageEffect.WHISPER -> {
+            Text(
+                text = message.text,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontStyle = FontStyle.Italic,
+                    letterSpacing = 0.4.sp
+                ),
+                color = fgColor.copy(alpha = 0.8f)
+            )
+        }
+        MessageEffect.TYPEWRITER -> {
+            var visibleCount by remember(message.id) { mutableIntStateOf(0) }
+            LaunchedEffect(message.id) {
+                visibleCount = 0
+                while (visibleCount < message.text.length) {
+                    delay(28L)
+                    visibleCount++
+                }
+            }
+            val shown = message.text.take(visibleCount) + if (visibleCount < message.text.length) "▌" else ""
+            Text(
+                text = shown,
+                style = MaterialTheme.typography.bodyLarge,
+                color = fgColor
+            )
+        }
+        MessageEffect.SCRATCH -> {
+            ScratchToRevealCard(
+                secretText = message.text,
+                alreadyRevealed = message.scratchRevealed,
+                fgColor = fgColor,
+                onRevealed = onScratchRevealed
+            )
+        }
+        MessageEffect.NORMAL -> {
+            Text(
+                text = message.text,
+                style = MaterialTheme.typography.bodyLarge,
+                color = fgColor
+            )
+        }
+    }
+}
+
+/**
+ * Real Compose Canvas scratch-off foil layer using BlendMode.Clear + pointer drag gestures.
+ */
+@Composable
+fun ScratchToRevealCard(
+    secretText: String,
+    alreadyRevealed: Boolean,
+    fgColor: Color,
+    onRevealed: () -> Unit
+) {
+    val scratchedPoints = remember { mutableStateListOf<Offset>() }
+    var revealed by remember(alreadyRevealed) { mutableStateOf(alreadyRevealed) }
+    var dragCount by remember { mutableIntStateOf(0) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = if (revealed) "🎁 Revealed Secret" else "🎁 Scratch foil to reveal!",
+            style = MaterialTheme.typography.labelMedium,
+            color = fgColor.copy(alpha = 0.9f)
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(86.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color.Black.copy(alpha = 0.16f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = secretText,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = fgColor,
+                modifier = Modifier.padding(12.dp)
+            )
+            if (!revealed) {
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                        .pointerInput(Unit) {
+                            detectDragGestures(
+                                onDrag = { change, _ ->
+                                    change.consume()
+                                    scratchedPoints.add(change.position)
+                                    dragCount++
+                                    if (dragCount > 24 && !revealed) {
+                                        revealed = true
+                                        onRevealed()
+                                    }
+                                }
+                            )
+                        }
+                        .testTag("scratch_canvas")
+                ) {
+                    drawRect(
+                        brush = Brush.linearGradient(
+                            colors = listOf(Color(0xFFB8C0D4), Color(0xFFE7ECF7), Color(0xFF9BA5BD))
+                        )
+                    )
+                    // Subtle foil stripes
+                    var sx = -size.height
+                    while (sx < size.width + size.height) {
+                        drawLine(
+                            color = Color.White.copy(alpha = 0.28f),
+                            start = Offset(sx, 0f),
+                            end = Offset(sx + size.height, size.height),
+                            strokeWidth = 10f
+                        )
+                        sx += 36f
+                    }
+                    scratchedPoints.forEach { pt ->
+                        drawCircle(
+                            color = Color.Transparent,
+                            radius = 36f,
+                            center = pt,
+                            blendMode = BlendMode.Clear
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Live stroke-by-stroke animated Doodle replay bubble.
+ */
+@Composable
+fun DoodleReplayCard(
+    strokes: List<DoodleStroke>,
+    caption: String,
+    fgColor: Color
+) {
+    var replayKey by remember { mutableIntStateOf(0) }
+    var drawnPointLimit by remember(replayKey, strokes) { mutableIntStateOf(0) }
+    val totalPoints = remember(strokes) { strokes.sumOf { it.points.size } }
+
+    LaunchedEffect(replayKey, strokes) {
+        drawnPointLimit = 0
+        if (totalPoints == 0) return@LaunchedEffect
+        val stepDelay = (1200L / totalPoints.coerceAtLeast(1)).coerceIn(8L, 28L)
+        for (i in 1..totalPoints) {
+            drawnPointLimit = i
+            delay(stepDelay)
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(170.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color(0xFF101325))
+                .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
+                .clickable { replayKey++ }
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                var remaining = drawnPointLimit
+                for (stroke in strokes) {
+                    if (remaining <= 0) break
+                    val takeCount = stroke.points.size.coerceAtMost(remaining)
+                    if (takeCount >= 2) {
+                        val path = Path().apply {
+                            val first = stroke.points[0]
+                            moveTo(first.x * size.width, first.y * size.height)
+                            for (i in 1 until takeCount) {
+                                val p = stroke.points[i]
+                                lineTo(p.x * size.width, p.y * size.height)
+                            }
+                        }
+                        drawPath(
+                            path = path,
+                            color = Color(stroke.colorHex),
+                            style = Stroke(
+                                width = stroke.widthDp.dp.toPx(),
+                                cap = StrokeCap.Round,
+                                join = StrokeJoin.Round
+                            )
+                        )
+                    } else if (takeCount == 1) {
+                        val p = stroke.points[0]
+                        drawCircle(
+                            color = Color(stroke.colorHex),
+                            radius = (stroke.widthDp.dp.toPx() / 2f),
+                            center = Offset(p.x * size.width, p.y * size.height)
+                        )
+                    }
+                    remaining -= takeCount
+                }
+            }
+            Surface(
+                shape = CircleShape,
+                color = Color.Black.copy(alpha = 0.45f),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp)
+            ) {
+                Icon(
+                    Icons.Rounded.Replay,
+                    contentDescription = "Replay doodle",
+                    tint = Color.White,
+                    modifier = Modifier
+                        .padding(6.dp)
+                        .size(16.dp)
+                )
+            }
+        }
+        Text(
+            text = caption.ifBlank { "Tap doodle to replay stroke-by-stroke" },
+            style = MaterialTheme.typography.bodySmall,
+            color = fgColor.copy(alpha = 0.85f)
+        )
+    }
+}
+
+@Composable
+fun BreakingNewsCardContent(news: NewsState) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xFF1A070B))
+            .border(1.5.dp, Color(0xFFFFD600), RoundedCornerShape(12.dp))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color(0xFFD90429))
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "● LIVE  ${news.tag}",
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+                color = Color.White
+            )
+            Text(
+                text = "FCTV",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = Color(0xFFFFD600)
+            )
+        }
+        Column(modifier = Modifier.padding(10.dp)) {
+            Text(
+                text = news.headline.uppercase(),
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                color = Color.White
+            )
+            Spacer(Modifier.height(4.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color(0xFFFFD600))
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = news.subheadline,
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = Color(0xFF1B1200)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun VoiceNoteCardContent(
+    voiceNote: VoiceNoteState,
+    isPlaying: Boolean,
+    fgColor: Color,
+    onPlay: (VoicePreset) -> Unit,
+    onStop: () -> Unit,
+    onPresetChange: (VoicePreset) -> Unit
+) {
+    val activePreset = voiceNote.preset
+    val durationSec = (voiceNote.durationMs / 1000L).coerceAtLeast(1L)
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            IconButton(
+                onClick = { if (isPlaying) onStop() else onPlay(activePreset) },
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(fgColor.copy(alpha = 0.18f))
+            ) {
+                Icon(
+                    imageVector = if (isPlaying) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                    contentDescription = if (isPlaying) "Stop voice note" else "Play voice note",
+                    tint = fgColor
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "${activePreset.emoji} Voice Note • ${durationSec}s",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = fgColor
+                )
+                Spacer(Modifier.height(4.dp))
+                AnimatedWaveform(
+                    isPlaying = isPlaying,
+                    barColor = fgColor,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(22.dp)
+                )
+            }
+        }
+        // Switch voice changer preset right during playback or before replaying
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.horizontalScroll(rememberScrollState())
+        ) {
+            VoicePreset.entries.forEach { preset ->
+                val selected = preset == activePreset
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (selected) fgColor.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.14f),
+                    border = if (selected) BorderStroke(1.dp, fgColor.copy(alpha = 0.7f)) else null,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onPresetChange(preset) }
+                ) {
+                    Text(
+                        text = "${preset.emoji} ${preset.label}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = fgColor,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LivePollCardContent(
+    poll: PollState,
+    fgColor: Color,
+    accentColor: Color,
+    onVote: (Int) -> Unit
+) {
+    val total = poll.totalVotes
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("📊 LIVE POLL", style = MaterialTheme.typography.labelSmall, color = fgColor.copy(alpha = 0.75f))
+            Text(
+                text = if (total == 1) "1 vote" else "$total votes",
+                style = MaterialTheme.typography.labelSmall,
+                color = fgColor.copy(alpha = 0.75f)
+            )
+        }
+        Text(
+            text = poll.question,
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+            color = fgColor
+        )
+        poll.options.forEachIndexed { idx, optText ->
+            val votes = poll.votesByOption[idx] ?: 0
+            val pct = if (total > 0) votes.toFloat() / total.toFloat() else 0f
+            val isMine = poll.myVoteIndex == idx
+            val barAnim = remember(pct) { Animatable(0f) }
+            LaunchedEffect(pct) {
+                barAnim.animateTo(pct, tween(380))
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.Black.copy(alpha = 0.14f))
+                    .border(
+                        width = if (isMine) 1.5.dp else 1.dp,
+                        color = if (isMine) accentColor else fgColor.copy(alpha = 0.22f),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                    .clickable { onVote(idx) }
+            ) {
+                if (total > 0) {
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .padding(end = 0.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(barAnim.value.coerceIn(0f, 1f))
+                                .height(48.dp)
+                                .background(
+                                    if (isMine) accentColor.copy(alpha = 0.34f)
+                                    else fgColor.copy(alpha = 0.16f)
+                                )
+                        )
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        if (isMine) {
+                            Icon(
+                                Icons.Rounded.CheckCircle,
+                                contentDescription = "Your vote",
+                                tint = accentColor,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        Text(
+                            text = optText,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = fgColor
+                        )
+                    }
+                    if (total > 0) {
+                        Text(
+                            text = "${(pct * 100).roundToInt()}%",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = fgColor
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatClock(ts: Long): String {
+    val fmt = SimpleDateFormat("h:mm a", Locale.getDefault())
+    return fmt.format(Date(ts))
+}
