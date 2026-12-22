@@ -249,7 +249,7 @@ fun SettingsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Offline-Only AI Mode", style = MaterialTheme.typography.labelLarge)
-                            Text("Uses built-in FunPacks.kt only", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Offline FunPacks only", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Switch(
                             checked = settings.offlineOnlyAi,
@@ -274,6 +274,11 @@ fun SettingsScreen(
                         onValueChange = { apiKeyDraft = it },
                         label = { Text("Optional Gemini API Key") },
                         placeholder = { Text("Leave blank for offline FunPacks") },
+                        supportingText = if (settings.geminiApiKey.isBlank()) {
+                            { Text("No API key saved — automatically using offline FunPacks") }
+                        } else {
+                            null
+                        },
                         visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()

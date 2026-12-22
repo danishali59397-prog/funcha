@@ -15,11 +15,18 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.Palette
@@ -180,8 +187,21 @@ fun FunChatRoot(
 
                         Scaffold(
                             containerColor = Color.Transparent,
-                            contentWindowInsets = WindowInsets.safeDrawing,
-                            snackbarHost = { SnackbarHost(snackbarHostState) },
+                            contentWindowInsets = if (insideChat) {
+                                WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+                            } else {
+                                WindowInsets.safeDrawing
+                            },
+                            snackbarHost = {
+                                SnackbarHost(
+                                    hostState = snackbarHostState,
+                                    modifier = if (insideChat) {
+                                        Modifier.windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                            },
                             bottomBar = {
                                 if (!isWide && !insideChat) {
                                     NavigationBar(
@@ -203,7 +223,8 @@ fun FunChatRoot(
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .padding(innerPadding),
+                                    .padding(innerPadding)
+                                    .consumeWindowInsets(innerPadding),
                                 contentAlignment = Alignment.TopCenter
                             ) {
                                 val contentMod = Modifier

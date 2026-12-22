@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -222,10 +223,23 @@ fun ThemesScreen(
                             val selected = style == currentBubbleStyle
                             Surface(
                                 shape = bubbleShapeFor(style, isMe = true),
-                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.94f)
+                                },
+                                contentColor = if (selected) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
                                 border = BorderStroke(
-                                    if (selected) 2.dp else 1.dp,
-                                    if (selected) MaterialTheme.colorScheme.primary else Color.Gray.copy(alpha = 0.35f)
+                                    if (selected) 2.dp else 1.2.dp,
+                                    if (selected) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
+                                    }
                                 ),
                                 modifier = Modifier
                                     .weight(1f)
@@ -233,15 +247,56 @@ fun ThemesScreen(
                                     .clickable { onSelectBubbleStyle(style) }
                                     .testTag("bubble_style_${style.name.lowercase()}")
                             ) {
-                                Column(modifier = Modifier.padding(14.dp)) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
                                     val badge = when (style) {
-                                        BubbleStyle.FLORAL_CORNER -> "🌸 "
-                                        BubbleStyle.STITCHED_RIBBON -> "✨ "
-                                        BubbleStyle.ORGANIC_CLOUD -> "☁️ "
-                                        else -> ""
+                                        BubbleStyle.FLORAL_CORNER -> "🌸"
+                                        BubbleStyle.STITCHED_RIBBON -> "✨"
+                                        BubbleStyle.ORGANIC_CLOUD -> "☁️"
+                                        BubbleStyle.COMIC_POP -> "💥"
+                                        BubbleStyle.NEON_GLASS -> "💎"
+                                        BubbleStyle.SOFT_CLOUD -> "🫧"
+                                        BubbleStyle.MODERN_PILL -> null
                                     }
-                                    Text("$badge${style.title}", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
-                                    Text(style.subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        if (badge != null) {
+                                            Text(badge, style = MaterialTheme.typography.titleSmall)
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Rounded.ChatBubbleOutline,
+                                                contentDescription = null,
+                                                tint = if (selected) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f)
+                                                },
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                        Text(
+                                            text = style.title,
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = if (selected) {
+                                                MaterialTheme.colorScheme.onPrimaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface
+                                            }
+                                        )
+                                    }
+                                    Text(
+                                        text = style.subtitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.9f)
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.84f)
+                                        }
+                                    )
                                 }
                             }
                         }

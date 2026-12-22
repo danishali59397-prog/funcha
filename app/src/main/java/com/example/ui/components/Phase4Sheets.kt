@@ -265,14 +265,14 @@ fun TruthDareDeckSheet(
             }
 
             AnimatedContent(
-                targetState = "$category:$cardIndex:$currentPrompt",
+                targetState = Triple(category, cardIndex % deck.size, currentPrompt),
                 transitionSpec = {
                     (slideInHorizontally { it / 2 } + fadeIn()) togetherWith
                         (slideOutHorizontally { -it / 2 } + fadeOut())
                 },
                 label = "deck_flip"
-            ) { _ ->
-                val accent = when (category) {
+            ) { (shownCategory, shownIdx, shownPrompt) ->
+                val accent = when (shownCategory) {
                     "TRUTH" -> Color(0xFF4CC9F0)
                     "DARE" -> Color(0xFFFF5E7E)
                     else -> Color(0xFFFFC857)
@@ -289,12 +289,12 @@ fun TruthDareDeckSheet(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = "CARD #${(cardIndex % deck.size) + 1} OF ${deck.size} • TAP TO DRAW NEXT",
+                            text = "CARD #${shownIdx + 1} OF ${deck.size} • TAP TO DRAW NEXT",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                             color = accent
                         )
                         Text(
-                            text = currentPrompt,
+                            text = shownPrompt,
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, lineHeight = 24.sp),
                             color = Color.White
                         )
