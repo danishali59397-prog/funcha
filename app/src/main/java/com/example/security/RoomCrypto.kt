@@ -31,6 +31,56 @@ object RoomCrypto {
         }
     }
 
+    /** Generates a short unambiguous user code like FC-7K2M-9P4Q. */
+    fun generateFunChatId(): String {
+        val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        fun block(len: Int) = buildString(len) {
+            repeat(len) { append(alphabet[secureRandom.nextInt(alphabet.length)]) }
+        }
+        return "FC-${block(4)}-${block(4)}"
+    }
+
+    /** Normalizes flexible user input (e.g. "fc7k2m9p4q" or "FC-7K2M-9P4Q") into "FC-XXXX-XXXX", or null if invalid. */
+    fun normalizeFunChatId(raw: String): String? {
+        val compact = raw.trim().uppercase().replace(Regex("[^A-Z0-9]"), "")
+        val core = if (compact.length == 10 && compact.startsWith("FC")) {
+            compact.substring(2)
+        } else if (compact.length == 8) {
+            compact
+        } else {
+            return null
+        }
+        return "FC-${core.substring(0, 4)}-${core.substring(4, 8)}"
+    }
+
+    /**
+     * Derives a deterministic 16-hex-char shared roomId by sorting both FunChat IDs
+     * alphabetically and hashing them with SHA-256 so both phones join the exact same room.
+     */
+    fun derivePairRoomId(idA: String, idB: String): String {
+        val a = normalizeFunChatId(idA) ?: idA.trim().uppercase()
+        val b = normalizeFunChatId(idB) ?: idB.trim().uppercase()
+        val minId = minOf(a, b)
+        val maxId = maxOf(a, b)
+        val hash = MessageDigest.getInstance("SHA-256")
+            .digest("$minId:$maxId".toByteArray(Charsets.UTF_8))
+        return hash.take(8).joinToString("") { "%02x".format(it) }
+    }
+
+    /**
+     * Derives a deterministic shared secret passphrase for two paired FunChat IDs
+     * so AES-256-GCM encryption works automatically without manual passphrase sharing.
+     */
+    fun derivePairPassphrase(idA: String, idB: String): String {
+        val a = normalizeFunChatId(idA) ?: idA.trim().uppercase()
+        val b = normalizeFunChatId(idB) ?: idB.trim().uppercase()
+        val minId = minOf(a, b)
+        val maxId = maxOf(a, b)
+        val hash = MessageDigest.getInstance("SHA-256")
+            .digest("FunChat-PairSecret-v1:$minId:$maxId".toByteArray(Charsets.UTF_8))
+        return hash.take(12).joinToString("") { "%02x".format(it) }
+    }
+
     private fun deriveSalt(roomId: String): ByteArray {
         val digest = MessageDigest.getInstance("SHA-256")
         return digest.digest("FunChat-RoomSalt-v1:${roomId.trim()}".toByteArray(Charsets.UTF_8))

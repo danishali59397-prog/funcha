@@ -14,19 +14,22 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 /**
- * Opt-in dual-engine @AI Wingman client (2026 active Gemini models).
- * - Defaults to `gemini-3.5-flash-lite` (editable in Settings).
- * - Strictly sends ONLY the single explicit user prompt (never chat history).
- * - Passes API key safely via `x-goog-api-key` header.
- * - Always falls back seamlessly to built-in FunPacks.kt offline library on error or quota limit.
+ * Fast, all-rounder @AI Assistant & Wingman client:
+ * - Defaults to `gemini-3.5-flash-lite` (editable in Settings) with automatic 1-time fallback
+ *   to `gemini-2.5-flash` if the saved model ID returns HTTP 404.
+ * - Matches user's exact language (Roman Urdu, Urdu, English, Hinglish).
+ * - Uses up to the last 8 decrypted messages as lightweight context.
+ * - Generates 3 witty one-tap Reply Suggestions matching the chat's language.
+ * - Seamlessly falls back to upgraded offline FunPacks on error, offline mode, or missing key.
  */
 object AiWingmanClient {
     const val DEFAULT_MODEL_ID = "gemini-3.5-flash-lite"
+    private const val FALLBACK_MODEL_ID = "gemini-2.5-flash"
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .writeTimeout(10, TimeUnit.SECONDS)
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(14, TimeUnit.SECONDS)
+        .writeTimeout(8, TimeUnit.SECONDS)
         .build()
 
     private val jsonType = "application/json; charset=utf-8".toMediaType()
@@ -43,12 +46,28 @@ object AiWingmanClient {
         persona: AiPersona,
         apiKey: String,
         offlineOnly: Boolean,
-        modelId: String = DEFAULT_MODEL_ID
+        modelId: String = DEFAULT_MODEL_ID,
+        recentContext: List<String> = emptyList(),
+        modeHint: String = ""
     ): AiResponse = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
-        val cleanPrompt = prompt.trim().take(400)
+        val cleanPrompt = prompt.trim().take(600)
         if (!offlineOnly && cleanKey.isNotEmpty() && cleanPrompt.isNotEmpty()) {
-            val live = callGemini(cleanPrompt, persona, cleanKey, sanitizeModelId(modelId))
+            val ctxBlock = if (recentContext.isNotEmpty()) {
+                "Recent chat context (oldest to newest):\n" +
+                    recentContext.takeLast(8).joinToString("\n") { it.take(120) } +
+                    "\n\nUser request: $cleanPrompt"
+            } else {
+                cleanPrompt
+            }
+            val live = callGeminiWithFallback(
+                prompt = ctxBlock,
+                persona = persona,
+                apiKey = cleanKey,
+                modelId = sanitizeModelId(modelId),
+                modeHint = modeHint,
+                maxTokens = 320
+            )
             if (!live.isNullOrBlank()) {
                 return@withContext AiResponse(text = live.trim(), sentToLiveApi = true)
             }
@@ -63,17 +82,24 @@ object AiWingmanClient {
         sourceMessage: String,
         apiKey: String,
         offlineOnly: Boolean,
-        modelId: String = DEFAULT_MODEL_ID
+        modelId: String = DEFAULT_MODEL_ID,
+        recentContext: List<String> = emptyList()
     ): Pair<List<GhostwriterOption>, Boolean> = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         val cleanSource = sourceMessage.trim().take(300)
         if (!offlineOnly && cleanKey.isNotEmpty() && cleanSource.isNotEmpty()) {
-            val raw = callGemini(
-                prompt = "Return strictly 3 short one-line reply ideas to this chat message: \"$cleanSource\". " +
-                    "Format as 3 lines starting with FUNNY:, CUTE:, and SAVAGE:. Mix English or light Roman Urdu playfully.",
+            val ctx = if (recentContext.isNotEmpty()) {
+                "Chat vibe:\n${recentContext.takeLast(6).joinToString("\n") { it.take(100) }}\n\n"
+            } else ""
+            val raw = callGeminiWithFallback(
+                prompt = ctx +
+                    "Return strictly 3 short, witty, one-line reply ideas to: \"$cleanSource\". " +
+                    "Match the EXACT language of the message (Roman Urdu, Urdu script, Hinglish, or English). " +
+                    "Format as 3 lines starting with FUNNY:, CUTE:, and SAVAGE:.",
                 persona = AiPersona.GHOSTWRITER,
                 apiKey = cleanKey,
-                modelId = sanitizeModelId(modelId)
+                modelId = sanitizeModelId(modelId),
+                maxTokens = 160
             )
             if (!raw.isNullOrBlank()) {
                 val parsed = parseGhostwriterLines(raw)
@@ -83,6 +109,37 @@ object AiWingmanClient {
             }
         }
         FunPacks.ghostwriterOptions(cleanSource) to false
+    }
+
+    suspend fun generateReplySuggestions(
+        latestMessage: String,
+        recentContext: List<String>,
+        apiKey: String,
+        offlineOnly: Boolean,
+        modelId: String = DEFAULT_MODEL_ID
+    ): List<String> = withContext(Dispatchers.IO) {
+        val cleanKey = apiKey.trim()
+        val cleanLatest = latestMessage.trim().take(240)
+        if (!offlineOnly && cleanKey.isNotEmpty() && cleanLatest.isNotEmpty()) {
+            val ctx = recentContext.takeLast(8).joinToString("\n") { it.take(100) }
+            val raw = callGeminiWithFallback(
+                prompt = "Recent chat:\n$ctx\n\nLatest friend message: \"$cleanLatest\"\n" +
+                    "Write 3 super short (3-9 words each), natural, witty one-tap reply chips matching the chat's exact language " +
+                    "(Roman Urdu, Urdu, Hinglish, or English). Return ONLY 3 lines prefixed with 1:, 2:, 3:.",
+                persona = AiPersona.GHOSTWRITER,
+                apiKey = cleanKey,
+                modelId = sanitizeModelId(modelId),
+                maxTokens = 120
+            )
+            if (!raw.isNullOrBlank()) {
+                val chips = raw.lines()
+                    .map { it.trim().removePrefix("1:").removePrefix("2:").removePrefix("3:").removePrefix("-").trim().trim('"') }
+                    .filter { it.isNotBlank() }
+                    .take(3)
+                if (chips.size >= 2) return@withContext chips
+            }
+        }
+        FunPacks.suggestRepliesOffline(cleanLatest)
     }
 
     suspend fun generateRoastOrHype(
@@ -96,15 +153,16 @@ object AiWingmanClient {
         val snippet = targetMessage.trim().take(220)
         if (!offlineOnly && cleanKey.isNotEmpty() && snippet.isNotEmpty()) {
             val instruction = if (isRoast) {
-                "Give a witty, lighthearted 1-line playful roast (never mean or hateful) reacting to this message: \"$snippet\"."
+                "Give a witty, lighthearted 1-line playful roast (never mean or hateful) reacting to this message, matching its language: \"$snippet\"."
             } else {
-                "Give a super sweet, enthusiastic 1-line hype compliment reacting to this message: \"$snippet\"."
+                "Give a super sweet, enthusiastic 1-line hype compliment reacting to this message, matching its language: \"$snippet\"."
             }
-            val live = callGemini(
+            val live = callGeminiWithFallback(
                 prompt = instruction,
                 persona = if (isRoast) AiPersona.ROASTER else AiPersona.COACH,
                 apiKey = cleanKey,
-                modelId = sanitizeModelId(modelId)
+                modelId = sanitizeModelId(modelId),
+                maxTokens = 120
             )
             if (!live.isNullOrBlank()) {
                 return@withContext AiResponse(text = live.trim(), sentToLiveApi = true)
@@ -140,33 +198,62 @@ object AiWingmanClient {
         }
     }
 
-    private fun callGemini(
+    private fun callGeminiWithFallback(
         prompt: String,
         persona: AiPersona,
         apiKey: String,
-        modelId: String
+        modelId: String,
+        modeHint: String = "",
+        maxTokens: Int = 260
     ): String? {
+        val safeModel = sanitizeModelId(modelId)
+        val first = callGeminiOnce(prompt, persona, apiKey, safeModel, modeHint, maxTokens)
+        if (first.text != null) return first.text
+        if (first.httpCode == 404 && safeModel != FALLBACK_MODEL_ID) {
+            return callGeminiOnce(prompt, persona, apiKey, FALLBACK_MODEL_ID, modeHint, maxTokens).text
+        }
+        return null
+    }
+
+    private data class CallResult(val text: String?, val httpCode: Int)
+
+    private fun callGeminiOnce(
+        prompt: String,
+        persona: AiPersona,
+        apiKey: String,
+        modelId: String,
+        modeHint: String,
+        maxTokens: Int
+    ): CallResult {
         return runCatching {
-            val system = when (persona) {
-                AiPersona.ROASTER -> "You are FunChat's playful Comedy Roaster. Give a witty, lighthearted 1-2 sentence roast in English or light Roman Urdu. Never be mean or hateful."
-                AiPersona.SHAYAR -> "You are FunChat's Roman Urdu Shayar. Reply with one warm, charming 2-line Roman Urdu shayari coupon with an emoji."
-                AiPersona.COACH -> "You are FunChat's sweet Bestie & Couple Coach. Reply with one supportive, fun question or warm tip (1-2 sentences)."
-                AiPersona.GHOSTWRITER -> "You are FunChat's playful Reply Ghostwriter. Keep answers crisp and one line per tone."
+            val baseRule = "Always match the user's exact language automatically (Roman Urdu, Urdu script, Hinglish, or English). " +
+                "Be fast, sharp, accurate, and friendly. You can answer general knowledge, coding/study help, advice, translation, jokes, shayari, roasts, or chat replies."
+            val personaLine = when (modeHint.lowercase()) {
+                "answer" -> "Focus on a direct, clear, accurate answer (concise 1-5 sentences or short steps)."
+                "roast" -> "Deliver a witty, playful 1-2 line roast — lighthearted, never mean or hateful."
+                "hype" -> "Deliver warm, energizing hype & compliments (1-2 lines)."
+                "urdu" -> "Reply naturally in poetic or conversational Urdu / Roman Urdu matching the prompt."
+                "meme" -> "Write a hilarious short meme caption (TOP: ... / BOTTOM: ...) or punchy meme line."
+                else -> when (persona) {
+                    AiPersona.ROASTER -> "You are FunChat's smart all-rounder & playful Comedy Roaster. Answer questions accurately, and when asked to roast keep it witty and lighthearted."
+                    AiPersona.SHAYAR -> "You are FunChat's Roman Urdu Shayar & helpful companion. For poetry/moods write charming 2-line shayari; for factual questions answer directly."
+                    AiPersona.COACH -> "You are FunChat's warm Bestie Coach & smart sidekick. Give supportive, helpful, concise answers."
+                    AiPersona.GHOSTWRITER -> "You are FunChat's witty Reply Ghostwriter. Keep answers crisp and natural."
+                }
             }
             val bodyJson = JSONObject().apply {
                 put("systemInstruction", JSONObject().apply {
-                    put("parts", JSONArray().put(JSONObject().put("text", system)))
+                    put("parts", JSONArray().put(JSONObject().put("text", "$personaLine $baseRule")))
                 })
                 put("contents", JSONArray().put(JSONObject().apply {
                     put("parts", JSONArray().put(JSONObject().put("text", prompt)))
                 }))
                 put("generationConfig", JSONObject().apply {
-                    put("temperature", 0.9)
-                    put("maxOutputTokens", 140)
+                    put("temperature", 0.85)
+                    put("maxOutputTokens", maxTokens)
                 })
             }
-            val safeModel = sanitizeModelId(modelId)
-            val url = "https://generativelanguage.googleapis.com/v1beta/models/$safeModel:generateContent"
+            val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent"
             val request = Request.Builder()
                 .url(url)
                 .header("x-goog-api-key", apiKey)
@@ -174,14 +261,18 @@ object AiWingmanClient {
                 .build()
 
             client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return null
-                val raw = response.body?.string() ?: return null
+                if (!response.isSuccessful) return CallResult(null, response.code)
+                val raw = response.body?.string() ?: return CallResult(null, response.code)
                 val json = JSONObject(raw)
-                val candidates = json.optJSONArray("candidates") ?: return null
-                val first = candidates.optJSONObject(0) ?: return null
-                val parts = first.optJSONObject("content")?.optJSONArray("parts") ?: return null
-                parts.optJSONObject(0)?.optString("text", null)
+                val text = json.optJSONArray("candidates")
+                    ?.optJSONObject(0)
+                    ?.optJSONObject("content")
+                    ?.optJSONArray("parts")
+                    ?.optJSONObject(0)
+                    ?.optString("text", "")
+                    ?.takeIf { it.isNotBlank() }
+                CallResult(text, response.code)
             }
-        }.getOrNull()
+        }.getOrDefault(CallResult(null, -1))
     }
 }

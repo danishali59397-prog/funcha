@@ -86,6 +86,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.AppConfig
 import com.example.data.FunPacks
 import com.example.model.AiPersona
 import com.example.model.DoodlePoint
@@ -112,7 +113,9 @@ import java.io.File
 @Composable
 fun EffectsPickerSheet(
     selectedEffect: MessageEffect,
+    selectedCapsuleMinutes: Int,
     onSelect: (MessageEffect) -> Unit,
+    onSelectCapsuleMinutes: (Int) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -123,9 +126,9 @@ fun EffectsPickerSheet(
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text("✨ Message Drama Effects", style = MaterialTheme.typography.titleLarge)
+            Text("✨ Secret & Drama Message Modes", style = MaterialTheme.typography.titleLarge)
             Text(
-                "Pick a style for your next message — or long-press Send!",
+                "Pick a magic style for your next message — or long-press Send!",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -136,10 +139,25 @@ fun EffectsPickerSheet(
                 MessageEffect.entries.forEach { eff ->
                     FilterChip(
                         selected = eff == selectedEffect,
-                        onClick = { onSelect(eff); onDismiss() },
+                        onClick = {
+                            onSelect(eff)
+                            if (eff != MessageEffect.TIME_CAPSULE) onDismiss()
+                        },
                         label = { Text("${eff.emoji} ${eff.label}") },
                         modifier = Modifier.testTag("effect_chip_${eff.name.lowercase()}")
                     )
+                }
+            }
+            if (selectedEffect == MessageEffect.TIME_CAPSULE) {
+                Text("Unlock Time", style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(5 to "5 min", 60 to "1 hour", -1 to "Tomorrow 9 AM").forEach { (mins, lbl) ->
+                        FilterChip(
+                            selected = selectedCapsuleMinutes == mins,
+                            onClick = { onSelectCapsuleMinutes(mins); onDismiss() },
+                            label = { Text(lbl) }
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(10.dp))
@@ -388,6 +406,9 @@ fun AiWingmanSheet(
 fun GamesArcadeSheet(
     onLaunchWheel: () -> Unit,
     onLaunchTtt: () -> Unit,
+    onLaunchRps: () -> Unit = {},
+    onOpenDecisionWheel: () -> Unit = {},
+    onOpenEmojiGuess: () -> Unit = {},
     onLaunchLikely: () -> Unit,
     onLaunchQuiz: () -> Unit,
     onLaunchTruths: (TruthsState) -> Unit,
@@ -417,10 +438,13 @@ fun GamesArcadeSheet(
                     Text("🎮 In-Chat Games Arcade", style = MaterialTheme.typography.titleLarge)
                 }
                 val items = listOf(
+                    Triple("🪨 Secret Rock-Paper-Scissors", "Simultaneous hidden reveal with live score") { onLaunchRps(); onDismiss() },
+                    Triple("🎡 Spin the Decision Wheel", "Enter 2–6 custom options & spin live") { onDismiss(); onOpenDecisionWheel() },
+                    Triple("🎭 Emoji Guess Duel", "Drop an emoji clue & guess for XP") { onDismiss(); onOpenEmojiGuess() },
+                    Triple("⚔️ Emoji Tic-Tac-Toe", "Live 3×3 board right inside the chat bubble") { onLaunchTtt(); onDismiss() },
                     Triple("🃏 Truth, Dare & Rapid-Fire Deck", "45+ Roman Urdu & English cards — tap to draw") { onDismiss(); onOpenDeck() },
                     Triple("📊 Live In-Chat Poll", "2–4 options with animated live vote bars") { onDismiss(); onOpenPollMaker() },
                     Triple("🎡 Spin the Fun Wheel", "Truth, Dare, Free Chai, Roast, Compliment") { onLaunchWheel(); onDismiss() },
-                    Triple("⚔️ Tic-Tac-Toe Duel", "Play 3×3 right inside the chat bubble") { onLaunchTtt(); onDismiss() },
                     Triple("⚖️ Who's More Likely?", "18+ hilarious prompts with reveal") { onLaunchLikely(); onDismiss() },
                     Triple("💞 Couple / Bestie Match Quiz", "5 rapid questions + Match % burst") { onLaunchQuiz(); onDismiss() },
                     Triple("🕵️ Two Truths & a Lie", "Write your own or drop a Zoya pack") { showTruthsBuilder = true },
@@ -477,6 +501,7 @@ fun GamesArcadeSheet(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DrawDoodleSheet(
+    initialStrokes: List<DoodleStroke> = emptyList(),
     onSendDoodle: (List<DoodleStroke>, String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -484,7 +509,7 @@ fun DrawDoodleSheet(
     val swatches = listOf(0xFFFF5E7E, 0xFF4FFFB0, 0xFFFFB830, 0xFF00E5FF, 0xFFB388FF, 0xFFFFFFFF)
     var activeColor by remember { mutableLongStateOf(swatches.first()) }
     var brushWidth by remember { mutableFloatStateOf(7f) }
-    val strokes = remember { mutableStateListOf<DoodleStroke>() }
+    val strokes = remember(initialStrokes) { mutableStateListOf<DoodleStroke>().apply { addAll(initialStrokes) } }
     var activePoints by remember { mutableStateOf<List<DoodlePoint>>(emptyList()) }
     var strokeStartTime by remember { mutableLongStateOf(0L) }
     var caption by remember { mutableStateOf("") }
@@ -502,7 +527,10 @@ fun DrawDoodleSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("🎨 Live Doodle Bubble", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    if (initialStrokes.isEmpty()) "🎨 Live Doodle Bubble" else "🎨 Pass-the-Doodle Collab",
+                    style = MaterialTheme.typography.titleLarge
+                )
                 Row {
                     IconButton(onClick = { if (strokes.isNotEmpty()) strokes.removeAt(strokes.lastIndex) }) {
                         Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = "Undo stroke")
@@ -713,7 +741,7 @@ fun ConnectPhonesSheet(
 ) {
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var dbUrl by remember { mutableStateOf(currentConfig.databaseUrl) }
+    var dbUrl by remember { mutableStateOf(currentConfig.databaseUrl.ifBlank { AppConfig.DEFAULT_FIREBASE_RTDB_URL }) }
     var displayName by remember { mutableStateOf(currentConfig.displayName.ifBlank { "You" }) }
     var roomId by remember { mutableStateOf(currentConfig.roomId.ifBlank { RoomCrypto.generateRoomId(12) }) }
     var passphrase by remember { mutableStateOf(currentConfig.passphrase) }
@@ -743,7 +771,7 @@ fun ConnectPhonesSheet(
                 value = dbUrl,
                 onValueChange = { dbUrl = it; statusError = null },
                 label = { Text("Firebase RTDB Base URL") },
-                placeholder = { Text("https://your-app-default-rtdb.firebaseio.com") },
+                placeholder = { Text(AppConfig.DEFAULT_FIREBASE_RTDB_URL) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )

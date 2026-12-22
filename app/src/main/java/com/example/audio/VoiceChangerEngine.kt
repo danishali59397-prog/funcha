@@ -95,6 +95,8 @@ object VoiceChangerEngine {
         audioBase64: String,
         preset: VoicePreset,
         scope: CoroutineScope,
+        speedMultiplier: Float = 1.0f,
+        onProgress: (Float) -> Unit = {},
         onFinished: () -> Unit
     ) {
         stopPlayback()
@@ -117,14 +119,16 @@ object VoiceChangerEngine {
             withContext(Dispatchers.Main) {
                 try {
                     playbackTempFile = temp
+                    val effectiveSpeed = (preset.speed * speedMultiplier).coerceIn(0.5f, 2.2f)
                     val mp = MediaPlayer().apply {
                         setDataSource(temp.absolutePath)
                         prepare()
                         val params = PlaybackParams()
                             .setPitch(preset.pitch.coerceIn(0.5f, 2.0f))
-                            .setSpeed(preset.speed.coerceIn(0.5f, 1.8f))
+                            .setSpeed(effectiveSpeed)
                         runCatching { playbackParams = params }
                         setOnCompletionListener {
+                            onProgress(1f)
                             stopPlayback()
                             onFinished()
                         }
@@ -138,15 +142,21 @@ object VoiceChangerEngine {
                     applyEqualizerPreset(mp.audioSessionId, preset)
                     mp.start()
 
-                    if (preset.tremor) {
-                        tremorJob = scope.launch(Dispatchers.Main) {
-                            var tick = 0
-                            while (isActive && player != null) {
+                    tremorJob = scope.launch(Dispatchers.Main) {
+                        var tick = 0
+                        while (isActive && player != null) {
+                            if (preset.tremor) {
                                 val wobble = 0.80f + 0.20f * sin(tick * 0.72).toFloat()
                                 runCatching { player?.setVolume(wobble, wobble) }
-                                tick++
-                                delay(45L)
                             }
+                            runCatching {
+                                val p = player
+                                if (p != null && p.duration > 0) {
+                                    onProgress((p.currentPosition.toFloat() / p.duration.toFloat()).coerceIn(0f, 1f))
+                                }
+                            }
+                            tick++
+                            delay(55L)
                         }
                     }
                 } catch (_: Throwable) {

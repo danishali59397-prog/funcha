@@ -107,40 +107,54 @@ fun VibeBombOverlay(
             VibeType.HEARTS -> listOf(Color(0xFFFF4D6D), Color(0xFFFF758F), Color(0xFFFFB3C1), Color(0xFFFF2E63))
             VibeType.CONFETTI -> listOf(Color(0xFFFFB830), Color(0xFF4FFFB0), Color(0xFFFF5E7E), Color(0xFF00E5FF), Color(0xFFB388FF))
             VibeType.FIRE -> listOf(Color(0xFFFF4500), Color(0xFFFF7B00), Color(0xFFFFB703), Color(0xFFFFD166))
+            VibeType.FIREWORKS -> listOf(Color(0xFFFFD166), Color(0xFFFF5E7E), Color(0xFF00E5FF), Color(0xFF4FFFB0), Color(0xFFFFFFFF))
+            VibeType.CHAI_STEAM -> listOf(Color(0xFFD9A066), Color(0xFFF3D5B5), Color(0xFFFFF3E0), Color(0xFFB07D52))
+            VibeType.MONEY_RAIN -> listOf(Color(0xFF4CAF50), Color(0xFF81C784), Color(0xFFFFD54F), Color(0xFF2E7D32))
             VibeType.RAIN -> listOf(Color(0xFF56CCF2), Color(0xFF2F80ED), Color(0xFF9BE7FF), Color(0xFFD9F4FF))
             VibeType.LAUGH -> listOf(Color(0xFFFFD166), Color(0xFFFFE599), Color(0xFF4CC9F0), Color(0xFFFFB703))
             VibeType.CROWN -> listOf(Color(0xFFFFD700), Color(0xFFFFC300), Color(0xFFFFE066), Color(0xFFFF9F1C))
         }
-        List(44) { idx ->
-            val isRain = vibeType == VibeType.RAIN
-            val isFire = vibeType == VibeType.FIRE
+        val isFalling = vibeType == VibeType.RAIN || vibeType == VibeType.MONEY_RAIN
+        val isRising = vibeType == VibeType.FIRE || vibeType == VibeType.CHAI_STEAM
+        val isBurst = vibeType == VibeType.FIREWORKS
+        List(36) { idx ->
+            val angle = (idx.toFloat() / 36f) * 2f * PI.toFloat()
+            val burstSpeed = 0.25f + rng.nextFloat() * 0.45f
             Particle(
-                xStart = rng.nextFloat(),
+                xStart = if (isBurst) (if (idx % 2 == 0) 0.35f else 0.65f) else rng.nextFloat(),
                 yStart = when {
-                    isRain -> -rng.nextFloat() * 0.4f
-                    isFire -> 1.05f + rng.nextFloat() * 0.2f
-                    else -> 0.55f + (rng.nextFloat() - 0.5f) * 0.4f
+                    isFalling -> -rng.nextFloat() * 0.35f
+                    isRising -> 1.02f + rng.nextFloat() * 0.16f
+                    isBurst -> if (idx % 2 == 0) 0.32f else 0.44f
+                    else -> 0.55f + (rng.nextFloat() - 0.5f) * 0.35f
                 },
-                vx = if (isRain) -0.05f else (rng.nextFloat() - 0.5f) * 0.65f,
+                vx = when {
+                    isBurst -> cos(angle) * burstSpeed
+                    isFalling -> (rng.nextFloat() - 0.5f) * 0.14f
+                    else -> (rng.nextFloat() - 0.5f) * 0.55f
+                },
                 vy = when {
-                    isRain -> 1.15f + rng.nextFloat() * 0.5f
-                    isFire -> -(0.85f + rng.nextFloat() * 0.6f)
-                    else -> -(0.7f + rng.nextFloat() * 0.65f)
+                    isBurst -> sin(angle) * burstSpeed
+                    isFalling -> 0.95f + rng.nextFloat() * 0.45f
+                    isRising -> -(0.70f + rng.nextFloat() * 0.52f)
+                    else -> -(0.65f + rng.nextFloat() * 0.60f)
                 },
-                size = if (isRain) 18f + rng.nextFloat() * 14f else 18f + rng.nextFloat() * 20f,
-                rotSpeed = (rng.nextFloat() - 0.5f) * 520f,
+                size = 16f + rng.nextFloat() * 16f,
+                rotSpeed = (rng.nextFloat() - 0.5f) * 440f,
                 phase = idx * 0.7f,
                 color = colors[idx % colors.size],
-                delay = rng.nextFloat() * 0.22f
+                delay = if (isBurst) (idx % 2) * 0.18f else rng.nextFloat() * 0.20f
             )
         }
     }
+    // Pre-allocated single reusable Path — zero per-frame object allocations on 4GB GPUs
+    val reusablePath = remember { Path() }
 
     LaunchedEffect(triggerKey) {
         progress.snapTo(0f)
         progress.animateTo(
             targetValue = 1f,
-            animationSpec = tween(durationMillis = 2200, easing = LinearEasing)
+            animationSpec = tween(durationMillis = 2400, easing = LinearEasing)
         )
         onFinished()
     }
@@ -148,21 +162,24 @@ fun VibeBombOverlay(
     Box(modifier = modifier.fillMaxSize()) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val tRaw = progress.value
-            val flashAlpha = (1f - (tRaw * 4f).coerceAtMost(1f)) * 0.16f
+            val flashAlpha = (1f - (tRaw * 4f).coerceAtMost(1f)) * 0.14f
             if (flashAlpha > 0.005f) {
                 drawRect(Color(vibeType.accentHex).copy(alpha = flashAlpha))
+            }
+
+            val gravity = when (vibeType) {
+                VibeType.RAIN, VibeType.MONEY_RAIN -> 0.35f
+                VibeType.FIRE, VibeType.CHAI_STEAM -> -0.12f
+                VibeType.FIREWORKS -> 0.32f
+                else -> 1.05f
             }
 
             particles.forEach { p ->
                 val localT = ((tRaw - p.delay) / (1f - p.delay)).coerceIn(0f, 1f)
                 if (localT <= 0f || localT >= 1f) return@forEach
 
-                val gravity = when (vibeType) {
-                    VibeType.RAIN -> 0.4f
-                    VibeType.FIRE -> -0.1f
-                    else -> 1.15f
-                }
-                val px = (p.xStart + p.vx * localT + sin((localT * 6f + p.phase).toDouble()).toFloat() * 0.025f) * size.width
+                val sway = sin((localT * 6f + p.phase).toDouble()).toFloat() * 0.02f
+                val px = (p.xStart + p.vx * localT + sway) * size.width
                 val py = (p.yStart + p.vy * localT + 0.5f * gravity * localT * localT) * size.height
                 val alpha = (1f - localT * localT).coerceIn(0f, 1f)
                 val c = p.color.copy(alpha = alpha)
@@ -171,43 +188,52 @@ fun VibeBombOverlay(
                     when (vibeType) {
                         VibeType.HEARTS -> {
                             val s = p.size
-                            val path = Path().apply {
-                                moveTo(px, py + s * 0.35f)
-                                cubicTo(px - s * 0.9f, py - s * 0.25f, px - s * 0.5f, py - s * 0.95f, px, py - s * 0.35f)
-                                cubicTo(px + s * 0.5f, py - s * 0.95f, px + s * 0.9f, py - s * 0.25f, px, py + s * 0.35f)
-                                close()
-                            }
-                            drawPath(path, c)
+                            reusablePath.reset()
+                            reusablePath.moveTo(px, py + s * 0.35f)
+                            reusablePath.cubicTo(px - s * 0.9f, py - s * 0.25f, px - s * 0.5f, py - s * 0.95f, px, py - s * 0.35f)
+                            reusablePath.cubicTo(px + s * 0.5f, py - s * 0.95f, px + s * 0.9f, py - s * 0.25f, px, py + s * 0.35f)
+                            reusablePath.close()
+                            drawPath(reusablePath, c)
                         }
                         VibeType.RAIN -> {
-                            drawLine(
-                                color = c,
-                                start = Offset(px, py),
-                                end = Offset(px - 6f, py + p.size * 1.4f),
-                                strokeWidth = 5f
-                            )
+                            drawLine(c, Offset(px, py), Offset(px - 6f, py + p.size * 1.4f), strokeWidth = 4.5f)
                         }
                         VibeType.FIRE -> {
-                            drawCircle(color = c, radius = p.size * (1f - localT * 0.5f) * 0.55f, center = Offset(px, py))
+                            drawCircle(c, radius = p.size * (1f - localT * 0.45f) * 0.55f, center = Offset(px, py))
+                        }
+                        VibeType.FIREWORKS -> {
+                            drawCircle(c, radius = p.size * (1f - localT * 0.6f) * 0.45f, center = Offset(px, py))
+                            drawLine(c.copy(alpha = alpha * 0.55f), Offset(px, py), Offset(px - p.vx * 42f, py - p.vy * 42f), strokeWidth = 3f)
+                        }
+                        VibeType.CHAI_STEAM -> {
+                            drawCircle(c.copy(alpha = alpha * 0.42f), radius = p.size * (0.65f + localT * 0.8f), center = Offset(px, py))
+                        }
+                        VibeType.MONEY_RAIN -> {
+                            drawRoundRect(
+                                color = c,
+                                topLeft = Offset(px - p.size * 0.72f, py - p.size * 0.36f),
+                                size = Size(p.size * 1.44f, p.size * 0.72f),
+                                cornerRadius = CornerRadius(4f, 4f)
+                            )
+                            drawCircle(Color(0xFFFFF8E1).copy(alpha = alpha * 0.85f), radius = p.size * 0.2f, center = Offset(px, py))
                         }
                         VibeType.CROWN -> {
                             val s = p.size * 0.7f
-                            val path = Path().apply {
-                                moveTo(px - s, py + s * 0.5f)
-                                lineTo(px - s, py - s * 0.45f)
-                                lineTo(px - s * 0.35f, py + s * 0.05f)
-                                lineTo(px, py - s * 0.75f)
-                                lineTo(px + s * 0.35f, py + s * 0.05f)
-                                lineTo(px + s, py - s * 0.45f)
-                                lineTo(px + s, py + s * 0.5f)
-                                close()
-                            }
-                            drawPath(path, c)
+                            reusablePath.reset()
+                            reusablePath.moveTo(px - s, py + s * 0.5f)
+                            reusablePath.lineTo(px - s, py - s * 0.45f)
+                            reusablePath.lineTo(px - s * 0.35f, py + s * 0.05f)
+                            reusablePath.lineTo(px, py - s * 0.75f)
+                            reusablePath.lineTo(px + s * 0.35f, py + s * 0.05f)
+                            reusablePath.lineTo(px + s, py - s * 0.45f)
+                            reusablePath.lineTo(px + s, py + s * 0.5f)
+                            reusablePath.close()
+                            drawPath(reusablePath, c)
                         }
                         VibeType.LAUGH -> {
-                            drawCircle(color = c, radius = p.size * 0.45f, center = Offset(px, py))
-                            drawCircle(color = Color(0xFF4CC9F0).copy(alpha = alpha), radius = p.size * 0.16f, center = Offset(px - p.size * 0.35f, py + p.size * 0.15f))
-                            drawCircle(color = Color(0xFF4CC9F0).copy(alpha = alpha), radius = p.size * 0.16f, center = Offset(px + p.size * 0.35f, py + p.size * 0.15f))
+                            drawCircle(c, radius = p.size * 0.45f, center = Offset(px, py))
+                            drawCircle(Color(0xFF4CC9F0).copy(alpha = alpha), radius = p.size * 0.16f, center = Offset(px - p.size * 0.35f, py + p.size * 0.15f))
+                            drawCircle(Color(0xFF4CC9F0).copy(alpha = alpha), radius = p.size * 0.16f, center = Offset(px + p.size * 0.35f, py + p.size * 0.15f))
                         }
                         VibeType.CONFETTI -> {
                             drawRoundRect(
@@ -231,6 +257,7 @@ fun VibeBombOverlay(
 fun AnimatedWaveform(
     isPlaying: Boolean,
     barColor: Color,
+    progress: Float = 0f,
     modifier: Modifier = Modifier
 ) {
     val transition = rememberInfiniteTransition(label = "waveform")
@@ -244,8 +271,8 @@ fun AnimatedWaveform(
         label = "wavePhase"
     )
     Canvas(modifier = modifier) {
-        val barCount = 14
-        val gap = size.width / (barCount * 1.9f)
+        val barCount = 16
+        val gap = size.width / (barCount * 2.0f)
         val barW = (size.width - gap * (barCount - 1)) / barCount
         for (i in 0 until barCount) {
             val base = 0.28f + 0.38f * kotlin.math.abs(sin(i * 0.72f))
@@ -253,8 +280,14 @@ fun AnimatedWaveform(
             val h = (size.height * dynamic).coerceAtLeast(6f)
             val x = i * (barW + gap)
             val y = (size.height - h) / 2f
+            val barFraction = (i + 1).toFloat() / barCount.toFloat()
+            val alpha = when {
+                isPlaying && progress > 0f && barFraction <= progress -> 1.0f
+                isPlaying -> 0.50f
+                else -> 0.72f
+            }
             drawRoundRect(
-                color = barColor.copy(alpha = if (isPlaying) 0.95f else 0.72f),
+                color = barColor.copy(alpha = alpha),
                 topLeft = Offset(x, y),
                 size = Size(barW, h),
                 cornerRadius = CornerRadius(barW / 2f, barW / 2f)

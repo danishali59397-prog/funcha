@@ -42,6 +42,9 @@ object SoundboardSynth {
             VibeType.RAIN -> synthSparkle(durationSec = 0.65)
             VibeType.LAUGH -> synthBoing(durationSec = 0.5)
             VibeType.CROWN -> synthVictory(durationSec = 0.85)
+            VibeType.FIREWORKS -> synthArpeggio(listOf(440.0, 659.25, 880.0, 1318.51, 1046.5), 0.06, 0.3)
+            VibeType.CHAI_STEAM -> synthArpeggio(listOf(392.0, 493.88, 587.33, 659.25), 0.09, 0.32)
+            VibeType.MONEY_RAIN -> synthArpeggio(listOf(783.99, 1046.5, 1318.51, 1567.98), 0.06, 0.24)
         }
         playPcm(samples)
     }

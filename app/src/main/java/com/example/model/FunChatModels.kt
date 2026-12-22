@@ -11,7 +11,10 @@ enum class MessageEffect(val label: String, val emoji: String) {
     SLAM("Slam", "💥"),
     WHISPER("Whisper", "🤫"),
     TYPEWRITER("Drama", "⌨️"),
-    SCRATCH("Scratch", "🎁")
+    SCRATCH("Scratch", "🎁"),
+    SPOILER("Spoiler", "🌫️"),
+    VIEW_ONCE("View-Once", "🔥"),
+    TIME_CAPSULE("Capsule", "⏳")
 }
 
 enum class MessageKind {
@@ -32,7 +35,12 @@ enum class MessageKind {
     GIFT_BOX,
     DEDICATION,
     CHECKLIST,
-    TRUTH_DARE_CARD
+    TRUTH_DARE_CARD,
+    STICKER,
+    GAME_RPS,
+    GAME_DECISION_WHEEL,
+    GAME_EMOJI_GUESS,
+    NUDGE
 }
 
 enum class DeliveryStatus { SENDING, SENT, QUEUED }
@@ -57,6 +65,9 @@ enum class VibeType(val label: String, val emoji: String, val accentHex: Long) {
     HEARTS("Hearts", "❤️", 0xFFFF4D6D),
     CONFETTI("Confetti", "🎉", 0xFFFFB830),
     FIRE("Fire", "🔥", 0xFFFF6B2C),
+    FIREWORKS("Fireworks", "🎆", 0xFFFFB703),
+    CHAI_STEAM("Chai Steam", "☕", 0xFFD9A066),
+    MONEY_RAIN("Money Rain", "💸", 0xFF4CAF50),
     RAIN("Rain", "🌧️", 0xFF56CCF2),
     LAUGH("Tears", "😂", 0xFFFFD166),
     CROWN("Crown", "👑", 0xFFF4C430)
@@ -81,12 +92,21 @@ enum class AiPersona(val label: String, val emoji: String, val hint: String) {
 }
 
 enum class MoodStatus(val label: String, val emoji: String) {
-    NEED_CHAI("Need Chai", "☕"),
+    NEED_CHAI("Chai", "☕"),
+    GAMING("Gaming", "🎮"),
+    FREE("Free", "🔥"),
+    VIBING("Vibing", "🎧"),
+    SLEEPY("Sleepy", "😴"),
     DRAMA("Drama Mood", "🍿"),
     HUNGRY("Hungry", "🍕"),
-    SLEEPY("Sleepy", "😴"),
     HYPER("Hyper", "⚡"),
     MISSING_U("Missing U", "🥺")
+}
+
+enum class ChatPetType(val label: String, val emoji: String) {
+    CHAI_CUP("Chai Cup", "☕"),
+    CAT("Mochi Cat", "🐱"),
+    DRAGON("Baby Dragon", "🐉")
 }
 
 enum class FunThemeId(val title: String, val subtitle: String, val isDark: Boolean) {
@@ -240,6 +260,38 @@ data class TruthDareCardState(
 )
 
 @Immutable
+data class StickerState(
+    val base64Webp: String,
+    val caption: String = ""
+)
+
+@Immutable
+data class RpsState(
+    val myPick: String = "",      // "ROCK", "PAPER", "SCISSORS"
+    val friendPick: String = "",
+    val myScore: Int = 0,
+    val friendScore: Int = 0,
+    val round: Int = 1
+)
+
+@Immutable
+data class DecisionWheelState(
+    val title: String,
+    val options: List<String>,
+    val selectedIndex: Int = -1,
+    val spinCount: Int = 0
+)
+
+@Immutable
+data class EmojiGuessState(
+    val clue: String,
+    val answer: String,
+    val lastGuess: String = "",
+    val solved: Boolean = false,
+    val attempts: Int = 0
+)
+
+@Immutable
 data class VibeNoteEntry(
     val id: String,
     val ownerName: String,
@@ -280,8 +332,16 @@ data class ChatMessage(
     val dedicationState: DedicationState? = null,
     val checklistState: ChecklistState? = null,
     val truthDareState: TruthDareCardState? = null,
+    val stickerState: StickerState? = null,
+    val rpsState: RpsState? = null,
+    val decisionWheelState: DecisionWheelState? = null,
+    val emojiGuessState: EmojiGuessState? = null,
     val photoUri: String? = null,
     val scratchRevealed: Boolean = false,
+    val spoilerRevealed: Boolean = false,
+    val viewOnceOpenedAt: Long = 0L,
+    val viewOnceBurned: Boolean = false,
+    val unlockAtMs: Long = 0L,
     val decryptError: Boolean = false,
     val deliveryStatus: DeliveryStatus = DeliveryStatus.SENT
 )
@@ -292,15 +352,16 @@ data class UserStats(
     val streakDays: Int = 3,
     val lastActiveDay: Long = 0L,
     val messagesSent: Int = 0,
-    val gamesPlayed: Int = 0
+    val gamesPlayed: Int = 0,
+    val gamesWon: Int = 0,
+    val chatPet: ChatPetType = ChatPetType.CHAI_CUP
 ) {
     val levelTitle: String
         get() = when {
             xp >= 600 -> "Legends"
-            xp >= 350 -> "Chai Soulmates"
-            xp >= 200 -> "Partners in Crime"
-            xp >= 90 -> "Vibe Makers"
-            else -> "Newbies"
+            xp >= 350 -> "Ride or Die"
+            xp >= 200 -> "Vibe Partners"
+            else -> "Chai Buddies"
         }
 
     val nextThreshold: Int
@@ -376,9 +437,10 @@ data class AppSettings(
     val pinSalt: String = "",
     val myMood: MoodStatus = MoodStatus.NEED_CHAI,
     val myVibeNote: String = "Chai craving ☕",
+    val myFunChatId: String = "",
     val friendMood: MoodStatus = MoodStatus.DRAMA,
     val soundEnabled: Boolean = true,
-    val roomConfig: LiveRoomConfig = LiveRoomConfig()
+    val roomConfig: LiveRoomConfig = LiveRoomConfig(databaseUrl = com.example.AppConfig.DEFAULT_FIREBASE_RTDB_URL)
 )
 
 @Immutable
@@ -556,8 +618,44 @@ object MessageJsonCodec {
                 put("p", it.prompt)
             })
         }
+        msg.stickerState?.let {
+            put("stk", JSONObject().apply {
+                put("b64", it.base64Webp)
+                put("cap", it.caption)
+            })
+        }
+        msg.rpsState?.let {
+            put("rps", JSONObject().apply {
+                put("mp", it.myPick)
+                put("fp", it.friendPick)
+                put("ms", it.myScore)
+                put("fs", it.friendScore)
+                put("r", it.round)
+            })
+        }
+        msg.decisionWheelState?.let {
+            put("dwh", JSONObject().apply {
+                put("t", it.title)
+                put("opts", JSONArray(it.options))
+                put("idx", it.selectedIndex)
+                put("cnt", it.spinCount)
+            })
+        }
+        msg.emojiGuessState?.let {
+            put("egu", JSONObject().apply {
+                put("c", it.clue)
+                put("a", it.answer)
+                put("lg", it.lastGuess)
+                put("s", it.solved)
+                put("att", it.attempts)
+            })
+        }
         msg.photoUri?.let { put("photoUri", it) }
         put("scratchRevealed", msg.scratchRevealed)
+        if (msg.spoilerRevealed) put("spRev", true)
+        if (msg.viewOnceOpenedAt > 0L) put("voOpen", msg.viewOnceOpenedAt)
+        if (msg.viewOnceBurned) put("voBurn", true)
+        if (msg.unlockAtMs > 0L) put("unlockAt", msg.unlockAtMs)
         if (msg.deliveryStatus != DeliveryStatus.SENT) {
             put("status", msg.deliveryStatus.name)
         }
@@ -680,14 +778,46 @@ object MessageJsonCodec {
                 prompt = it.optString("p", "")
             )
         }
+        val sticker = obj.optJSONObject("stk")?.let {
+            val b64 = it.optString("b64", "")
+            if (b64.isBlank()) null else StickerState(base64Webp = b64, caption = it.optString("cap", ""))
+        }
+        val rps = obj.optJSONObject("rps")?.let {
+            RpsState(
+                myPick = it.optString("mp", ""),
+                friendPick = it.optString("fp", ""),
+                myScore = it.optInt("ms", 0),
+                friendScore = it.optInt("fs", 0),
+                round = it.optInt("r", 1)
+            )
+        }
+        val dwh = obj.optJSONObject("dwh")?.let {
+            val arr = it.optJSONArray("opts") ?: JSONArray()
+            DecisionWheelState(
+                title = it.optString("t", "Decision Wheel"),
+                options = List(arr.length()) { i -> arr.optString(i, "") }.filter { s -> s.isNotBlank() },
+                selectedIndex = it.optInt("idx", -1),
+                spinCount = it.optInt("cnt", 0)
+            )
+        }
+        val egu = obj.optJSONObject("egu")?.let {
+            EmojiGuessState(
+                clue = it.optString("c", ""),
+                answer = it.optString("a", ""),
+                lastGuess = it.optString("lg", ""),
+                solved = it.optBoolean("s", false),
+                attempts = it.optInt("att", 0)
+            )
+        }
         val status = runCatching {
             DeliveryStatus.valueOf(obj.optString("status", DeliveryStatus.SENT.name))
         }.getOrDefault(DeliveryStatus.SENT)
+        val voBurned = obj.optBoolean("voBurn", false)
         ChatMessage(
             id = obj.getString("id"),
             sender = runCatching { MessageSender.valueOf(obj.optString("sender", "ME")) }.getOrDefault(MessageSender.ME),
             senderName = obj.optString("senderName", "Friend"),
-            text = obj.optString("text", ""),
+            text = if (voBurned) "🔥 Secret vanished" else obj.optString("text", ""),
             timestamp = obj.optLong("timestamp", System.currentTimeMillis()),
             kind = runCatching { MessageKind.valueOf(obj.optString("kind", "TEXT")) }.getOrDefault(MessageKind.TEXT),
             effect = runCatching { MessageEffect.valueOf(obj.optString("effect", "NORMAL")) }.getOrDefault(MessageEffect.NORMAL),
@@ -718,8 +848,16 @@ object MessageJsonCodec {
             dedicationState = dedication,
             checklistState = checklist,
             truthDareState = truthDare,
+            stickerState = sticker,
+            rpsState = rps,
+            decisionWheelState = dwh,
+            emojiGuessState = egu,
             photoUri = obj.optString("photoUri", "").takeIf { it.isNotBlank() },
             scratchRevealed = obj.optBoolean("scratchRevealed", false),
+            spoilerRevealed = obj.optBoolean("spRev", false),
+            viewOnceOpenedAt = obj.optLong("voOpen", 0L),
+            viewOnceBurned = voBurned,
+            unlockAtMs = obj.optLong("unlockAt", 0L),
             deliveryStatus = if (status == DeliveryStatus.SENDING) DeliveryStatus.QUEUED else status
         )
     }.getOrNull()
@@ -750,6 +888,8 @@ object MessageJsonCodec {
             put("day", t.stats.lastActiveDay)
             put("msgs", t.stats.messagesSent)
             put("games", t.stats.gamesPlayed)
+            put("wins", t.stats.gamesWon)
+            put("pet", t.stats.chatPet.name)
         })
     }
 
@@ -779,7 +919,9 @@ object MessageJsonCodec {
                 streakDays = statsObj.optInt("streak", 1),
                 lastActiveDay = statsObj.optLong("day", 0L),
                 messagesSent = statsObj.optInt("msgs", 0),
-                gamesPlayed = statsObj.optInt("games", 0)
+                gamesPlayed = statsObj.optInt("games", 0),
+                gamesWon = statsObj.optInt("wins", 0),
+                chatPet = runCatching { ChatPetType.valueOf(statsObj.optString("pet", "CHAI_CUP")) }.getOrDefault(ChatPetType.CHAI_CUP)
             ) else UserStats(),
             createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
             lastActivityAt = obj.optLong("lastActivityAt", System.currentTimeMillis())

@@ -1,12 +1,18 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -52,15 +58,19 @@ import androidx.compose.material.icons.rounded.Casino
 import androidx.compose.material.icons.rounded.Celebration
 import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.EmojiEmotions
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Newspaper
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Poll
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Style
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -69,12 +79,14 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -86,9 +98,12 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -96,6 +111,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.audio.VoiceChangerEngine
 import com.example.model.ChatType
+import com.example.model.DoodleStroke
 import com.example.model.MessageEffect
 import com.example.model.MessageSender
 import com.example.model.VoicePreset
@@ -107,13 +123,17 @@ import com.example.ui.components.BreakingNewsMakerSheet
 import com.example.ui.components.ChatMessageRow
 import com.example.ui.components.ChecklistSheet
 import com.example.ui.components.CreatePollSheet
+import com.example.ui.components.DecisionWheelBuilderSheet
 import com.example.ui.components.DedicationSheet
 import com.example.ui.components.DrawDoodleSheet
 import com.example.ui.components.EffectsPickerSheet
+import com.example.ui.components.EmojiGuessBuilderSheet
+import com.example.ui.components.FriendshipWrappedDialog
 import com.example.ui.components.GamesArcadeSheet
 import com.example.ui.components.GiftCouponSheet
 import com.example.ui.components.MoodPickerSheet
 import com.example.ui.components.SoundboardDrawerSheet
+import com.example.ui.components.StickerStudioSheet
 import com.example.ui.components.TruthDareDeckSheet
 import com.example.ui.components.VibeBombDrawerSheet
 import com.example.ui.theme.LocalFunPalette
@@ -121,6 +141,15 @@ import com.example.ui.theme.avatarGradients
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
+
+private val smartMentionOptions = listOf(
+    "@AI",
+    "@AI Answer",
+    "@AI Roast",
+    "@AI Hype",
+    "@AI Urdu",
+    "@AI Meme"
+)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -153,9 +182,29 @@ fun ChatScreen(
     var showDedication by remember { mutableStateOf(false) }
     var showChecklist by remember { mutableStateOf(false) }
     var showDeck by remember { mutableStateOf(false) }
+    var showStickers by remember { mutableStateOf(false) }
+    var showDecisionWheelBuilder by remember { mutableStateOf(false) }
+    var showEmojiGuessBuilder by remember { mutableStateOf(false) }
+    var showWrappedDialog by remember { mutableStateOf(false) }
+    var doodleInitialStrokes by remember { mutableStateOf<List<DoodleStroke>>(emptyList()) }
+    var dismissedPinnedId by remember(chat.id) { mutableStateOf<String?>(null) }
 
     val coroutineScope = rememberCoroutineScope()
     val reversedMessages = remember(messages) { messages.asReversed() }
+    var visibleLimit by remember(chat.id) { mutableIntStateOf(60) }
+    val visibleMessages = remember(reversedMessages, visibleLimit) { reversedMessages.take(visibleLimit) }
+    val pinnedBannerMsg = remember(messages, dismissedPinnedId) {
+        messages.lastOrNull { it.isPinned && it.id != dismissedPinnedId }
+    }
+    val latestNonSystem = remember(messages) {
+        messages.lastOrNull { it.sender != MessageSender.SYSTEM }
+    }
+    val isFriendTyping = chat.id in state.friendTypingChatIds
+    val showMentionBar = remember(inputText) {
+        inputText.endsWith("@") || (inputText.startsWith("@") && !inputText.contains(" "))
+    }
+    val replySuggestions = state.replySuggestionsByChat[chat.id].orEmpty()
+
     val isAtBottom by remember {
         derivedStateOf {
             listState.firstVisibleItemIndex <= 1 && listState.firstVisibleItemScrollOffset < 160
@@ -165,6 +214,15 @@ fun ChatScreen(
     var lastSeenNewestId by remember(chat.id) { mutableStateOf(messages.lastOrNull()?.id) }
 
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    val nudgeShake = remember { Animatable(0f) }
+    val streakTransition = rememberInfiniteTransition(label = "streak_pulse")
+    val streakPulse by streakTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = 1.08f,
+        animationSpec = infiniteRepeatable(tween(950), RepeatMode.Reverse),
+        label = "streak_scale"
+    )
     var isRecording by remember { mutableStateOf(false) }
     var recordElapsedMs by remember { mutableLongStateOf(0L) }
     var selectedVoicePreset by remember { mutableStateOf(VoicePreset.NORMAL) }
@@ -241,10 +299,41 @@ fun ChatScreen(
         }
     }
 
+    LaunchedEffect(state.nudgeTriggerKey) {
+        if (state.nudgeTriggerKey == 0) return@LaunchedEffect
+        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        runCatching {
+            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator?.vibrate(VibrationEffect.createOneShot(180L, VibrationEffect.DEFAULT_AMPLITUDE))
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator?.vibrate(180L)
+            }
+        }
+        val offsets = listOf(-18f, 18f, -14f, 14f, -8f, 8f, 0f)
+        for (offset in offsets) {
+            nudgeShake.animateTo(offset, tween(42))
+        }
+    }
+
+    LaunchedEffect(state.nudgeBannerText) {
+        if (state.nudgeBannerText != null) {
+            delay(3000L)
+            viewModel.clearNudgeBanner()
+        }
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
             .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+            .graphicsLayer { translationX = nudgeShake.value }
     ) {
         // Header Card with smooth Back button, per-chat identity, lock/solo badge, mood pill, XP/streak
         Surface(
@@ -374,23 +463,41 @@ fun ChatScreen(
                     }
                 }
 
-                // Per-chat Streaks & XP bar
+                // Per-chat Streaks & XP bar (tap streak to open Friendship Wrapped Card + Mini Chat Pet)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 12.dp)
+                        .padding(start = 8.dp)
                 ) {
-                    Text(
-                        text = "🔥 ${chat.stats.streakDays}d",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        color = palette.sparkColor
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = palette.sparkColor.copy(alpha = 0.16f),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .graphicsLayer {
+                                scaleX = if (chat.stats.streakDays > 0) streakPulse else 1f
+                                scaleY = if (chat.stats.streakDays > 0) streakPulse else 1f
+                            }
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { showWrappedDialog = true }
+                            .testTag("streak_wrapped_button")
+                    ) {
+                        Text(
+                            text = "🔥 ${chat.stats.streakDays}",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = palette.sparkColor,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
                     Text(
                         text = chat.stats.levelTitle,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.clickable { showWrappedDialog = true }
                     )
                     LinearProgressIndicator(
                         progress = { chat.stats.progressFraction },
@@ -406,6 +513,78 @@ fun ChatScreen(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+        }
+
+        // Slim dismissible Pinned Message banner (tap to scroll straight to message)
+        AnimatedVisibility(visible = pinnedBannerMsg != null) {
+            pinnedBannerMsg?.let { pinned ->
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.92f),
+                    border = BorderStroke(0.5.dp, palette.borderColor.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            val idx = reversedMessages.indexOfFirst { it.id == pinned.id }
+                            if (idx >= 0) {
+                                if (idx >= visibleLimit) visibleLimit = idx + 20
+                                coroutineScope.launch { listState.animateScrollToItem(idx) }
+                            }
+                        }
+                        .testTag("pinned_message_banner")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 2.dp, bottom = 2.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.PushPin,
+                            contentDescription = "Pinned message",
+                            tint = palette.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "${pinned.senderName}: ${pinned.text}",
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = { dismissedPinnedId = pinned.id }) {
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = "Dismiss pinned banner",
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Dismissible playful Nudge banner
+        AnimatedVisibility(visible = state.nudgeBannerText != null) {
+            state.nudgeBannerText?.let { banner ->
+                Surface(
+                    color = palette.sparkColor.copy(alpha = 0.95f),
+                    tonalElevation = 4.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { viewModel.clearNudgeBanner() }
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = banner,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = Color(0xFF281800)
+                        )
+                    }
                 }
             }
         }
@@ -449,16 +628,26 @@ fun ChatScreen(
                 modifier = Modifier.fillMaxSize()
             ) {
                 if (state.isTypingActive) {
-                    item(key = "typing_indicator") {
-                        TypingDotsBubble()
+                    item(key = "ai_typing_indicator", contentType = "typing") {
+                        TypingDotsBubble(label = "@AI is thinking...")
+                    }
+                } else if (isFriendTyping) {
+                    item(key = "friend_typing_indicator", contentType = "typing") {
+                        TypingDotsBubble(label = "${chat.name} is typing...")
                     }
                 }
 
-                items(reversedMessages, key = { it.id }) { msg ->
+                items(
+                    items = visibleMessages,
+                    key = { it.id },
+                    contentType = { it.kind }
+                ) { msg ->
                     ChatMessageRow(
                         message = msg,
                         playingSoundId = state.playingSoundId,
                         playingVoiceId = state.playingVoiceId,
+                        playingVoiceProgress = state.playingVoiceProgress,
+                        voiceSpeedMultiplier = state.voiceSpeedMultiplier,
                         showSenderName = isGroup,
                         onReact = { emoji -> viewModel.toggleReaction(msg.id, emoji) },
                         onReply = { viewModel.setReplyTarget(msg) },
@@ -473,12 +662,24 @@ fun ChatScreen(
                         onPlayVoice = { vn, preset -> viewModel.playVoiceNote(msg.id, vn, preset) },
                         onStopVoice = viewModel::stopVoicePlayback,
                         onVoicePresetChange = { preset -> viewModel.updateVoiceNotePreset(msg.id, preset) },
+                        onCycleVoiceSpeed = viewModel::cycleVoiceSpeed,
                         onPollVote = { idx -> viewModel.votePoll(msg.id, idx) },
                         onOpenGift = { viewModel.openGift(msg.id) },
                         onToggleChecklistItem = { itemId -> viewModel.toggleChecklistItem(msg.id, itemId) },
                         onTriggerVibe = { vibe -> viewModel.triggerVibeOverlay(vibe) },
                         onScratchRevealed = { viewModel.markScratchRevealed(msg.id) },
+                        onSpoilerRevealed = { viewModel.markSpoilerRevealed(msg.id) },
+                        onViewOnceOpened = { viewModel.openViewOnceSecret(msg.id) },
+                        onViewOnceBurned = { viewModel.burnViewOnceSecret(msg.id) },
+                        onAddToDoodle = { strokes ->
+                            doodleInitialStrokes = strokes
+                            showDoodle = true
+                        },
                         onWheelSpin = { idx, label, ch -> viewModel.updateWheelResult(msg.id, idx, label, ch) },
+                        onDecisionWheelSpin = { idx, label -> viewModel.spinDecisionWheel(msg.id, idx, label) },
+                        onRpsPick = { pick -> viewModel.playRpsPick(msg.id, pick) },
+                        onRpsNextRound = { viewModel.nextRpsRound(msg.id) },
+                        onEmojiGuessSubmit = { guess -> viewModel.submitEmojiGuess(msg.id, guess) },
                         onTttMove = { cell -> viewModel.playTttMove(msg.id, cell) },
                         onTttReset = { viewModel.resetTtt(msg.id) },
                         onLikelyVote = { vote -> viewModel.voteLikely(msg.id, vote) },
@@ -486,6 +687,24 @@ fun ChatScreen(
                         onQuizReset = { viewModel.resetQuiz(msg.id) },
                         onTruthGuess = { idx -> viewModel.guessTruth(msg.id, idx) }
                     )
+                }
+
+                if (reversedMessages.size > visibleLimit) {
+                    item(key = "load_older_messages", contentType = "load_older") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            TextButton(
+                                onClick = { visibleLimit += 60 },
+                                modifier = Modifier.testTag("load_older_button")
+                            ) {
+                                Text("Load older messages (${reversedMessages.size - visibleLimit} more)")
+                            }
+                        }
+                    }
                 }
             }
 
@@ -578,18 +797,143 @@ fun ChatScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    FunToolPill(Icons.Rounded.EmojiEmotions, "Sticker") { showStickers = true }
+                    FunToolPill(Icons.Rounded.NotificationsActive, "Nudge") { viewModel.sendNudge() }
                     FunToolPill(Icons.Rounded.Celebration, "Vibe") { showVibes = true }
                     FunToolPill(Icons.Rounded.CardGiftcard, "Gift") { showGift = true }
                     FunToolPill(Icons.Rounded.MusicNote, "Dedicate") { showDedication = true }
                     FunToolPill(Icons.Rounded.Checklist, "List") { showChecklist = true }
                     FunToolPill(Icons.Rounded.Style, "Deck") { showDeck = true }
                     FunToolPill(Icons.Rounded.GraphicEq, "Sound") { showSounds = true }
-                    FunToolPill(Icons.Rounded.Brush, "Doodle") { showDoodle = true }
+                    FunToolPill(Icons.Rounded.Brush, "Doodle") {
+                        doodleInitialStrokes = emptyList()
+                        showDoodle = true
+                    }
                     FunToolPill(Icons.Rounded.Casino, "Games") { showGames = true }
                     FunToolPill(Icons.Rounded.Poll, "Poll") { showPoll = true }
                     FunToolPill(Icons.Rounded.Newspaper, "News") { showNews = true }
                     FunToolPill(Icons.Rounded.PhotoLibrary, "Photo") {
                         photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    }
+                }
+
+                // Smart @ Mention Floating Bar (does not close keyboard)
+                AnimatedVisibility(visible = showMentionBar) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        smartMentionOptions.forEach { tag ->
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = palette.sparkColor.copy(alpha = 0.2f),
+                                border = BorderStroke(1.dp, palette.sparkColor.copy(alpha = 0.6f)),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable {
+                                        val next = if (inputText.startsWith("@") && !inputText.contains(" ")) {
+                                            "$tag "
+                                        } else {
+                                            inputText.dropLast(1) + "$tag "
+                                        }
+                                        inputText = next
+                                        viewModel.onComposerTextChanged(next)
+                                    }
+                            ) {
+                                Text(
+                                    text = tag,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // One-tap "Suggest Reply" sparkle chip & 3 AI reply chips when latest message is from friend
+                AnimatedVisibility(
+                    visible = !isSoloAi && latestNonSystem?.sender == MessageSender.FRIEND && !showMentionBar && !isRecording
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 10.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (state.replySuggestionsLoading) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                "Crafting replies...",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else if (replySuggestions.isEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { viewModel.fetchReplySuggestions() }
+                                    .testTag("suggest_reply_button")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.AutoAwesome,
+                                        contentDescription = "Suggest reply",
+                                        tint = palette.colorScheme.primary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        "Suggest Reply",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
+                            }
+                        } else {
+                            replySuggestions.forEach { option ->
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable {
+                                            inputText = option
+                                            viewModel.onComposerTextChanged(option)
+                                            viewModel.clearReplySuggestions(chat.id)
+                                        }
+                                ) {
+                                    Text(
+                                        text = option,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                            IconButton(onClick = { viewModel.clearReplySuggestions(chat.id) }) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Dismiss suggestions", modifier = Modifier.size(16.dp))
+                            }
+                        }
                     }
                 }
 
@@ -702,7 +1046,10 @@ fun ChatScreen(
 
                         OutlinedTextField(
                             value = inputText,
-                            onValueChange = { inputText = it },
+                            onValueChange = {
+                                inputText = it
+                                viewModel.onComposerTextChanged(it)
+                            },
                             placeholder = {
                                 val hint = when {
                                     state.selectedEffect != MessageEffect.NORMAL -> "${state.selectedEffect.emoji} ${state.selectedEffect.label} message..."
@@ -799,8 +1146,16 @@ fun ChatScreen(
     if (showEffects) {
         EffectsPickerSheet(
             selectedEffect = state.selectedEffect,
+            selectedCapsuleMinutes = state.selectedCapsuleMinutes,
             onSelect = viewModel::selectEffect,
+            onSelectCapsuleMinutes = viewModel::selectCapsuleMinutes,
             onDismiss = { showEffects = false }
+        )
+    }
+    if (showStickers) {
+        StickerStudioSheet(
+            onSendSticker = { base64, caption -> viewModel.sendSticker(base64, caption) },
+            onDismiss = { showStickers = false }
         )
     }
     if (showVibes) {
@@ -824,7 +1179,10 @@ fun ChatScreen(
             ghostwriterLiveBadge = state.ghostwriterLiveBadge,
             onSelectPersona = viewModel::setDefaultPersona,
             onAskAi = viewModel::summonAi,
-            onPickGhostwriterReply = { reply -> inputText = reply },
+            onPickGhostwriterReply = { reply ->
+                inputText = reply
+                viewModel.onComposerTextChanged(reply)
+            },
             onDismiss = { showAiSheet = false }
         )
     }
@@ -832,6 +1190,9 @@ fun ChatScreen(
         GamesArcadeSheet(
             onLaunchWheel = viewModel::launchWheelGame,
             onLaunchTtt = viewModel::launchTttGame,
+            onLaunchRps = viewModel::launchRpsGame,
+            onOpenDecisionWheel = { showDecisionWheelBuilder = true },
+            onOpenEmojiGuess = { showEmojiGuessBuilder = true },
             onLaunchLikely = viewModel::launchLikelyGame,
             onLaunchQuiz = viewModel::launchQuizGame,
             onLaunchTruths = viewModel::launchTruthsGame,
@@ -839,6 +1200,27 @@ fun ChatScreen(
             onOpenPollMaker = { showPoll = true },
             onOpenDeck = { showDeck = true },
             onDismiss = { showGames = false }
+        )
+    }
+    if (showDecisionWheelBuilder) {
+        DecisionWheelBuilderSheet(
+            onCreateWheel = { title, opts -> viewModel.launchDecisionWheel(title, opts) },
+            onDismiss = { showDecisionWheelBuilder = false }
+        )
+    }
+    if (showEmojiGuessBuilder) {
+        EmojiGuessBuilderSheet(
+            onCreateDuel = { clue, ans -> viewModel.launchEmojiGuessDuel(clue, ans) },
+            onDismiss = { showEmojiGuessBuilder = false }
+        )
+    }
+    if (showWrappedDialog) {
+        FriendshipWrappedDialog(
+            chatName = chat.name,
+            stats = chat.stats,
+            totalMessages = messages.size,
+            onSelectPet = viewModel::selectChatPet,
+            onDismiss = { showWrappedDialog = false }
         )
     }
     if (showGift) {
@@ -873,8 +1255,12 @@ fun ChatScreen(
     }
     if (showDoodle) {
         DrawDoodleSheet(
+            initialStrokes = doodleInitialStrokes,
             onSendDoodle = viewModel::sendDoodle,
-            onDismiss = { showDoodle = false }
+            onDismiss = {
+                showDoodle = false
+                doodleInitialStrokes = emptyList()
+            }
         )
     }
     if (showNews) {
@@ -929,12 +1315,13 @@ private fun FunToolPill(
 }
 
 @Composable
-private fun TypingDotsBubble() {
+private fun TypingDotsBubble(label: String? = null) {
     val transition = rememberInfiniteTransition(label = "typing")
     val a1 by transition.animateFloat(0.25f, 1f, infiniteRepeatable(tween(420), RepeatMode.Reverse), label = "d1")
     val a2 by transition.animateFloat(0.25f, 1f, infiniteRepeatable(tween(420, delayMillis = 140), RepeatMode.Reverse), label = "d2")
     val a3 by transition.animateFloat(0.25f, 1f, infiniteRepeatable(tween(420, delayMillis = 280), RepeatMode.Reverse), label = "d3")
     Row(
+        verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .padding(horizontal = 16.dp, vertical = 6.dp)
             .clip(RoundedCornerShape(18.dp))
@@ -942,10 +1329,17 @@ private fun TypingDotsBubble() {
             .padding(horizontal = 14.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
+        if (!label.isNullOrBlank()) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = LocalFunPalette.current.onFriendBubble.copy(alpha = 0.85f)
+            )
+        }
         listOf(a1, a2, a3).forEach { a ->
             Box(
                 modifier = Modifier
-                    .size(8.dp)
+                    .size(7.dp)
                     .alpha(a)
                     .clip(CircleShape)
                     .background(LocalFunPalette.current.onFriendBubble)

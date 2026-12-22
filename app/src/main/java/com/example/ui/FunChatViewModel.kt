@@ -5,6 +5,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.AppConfig
 import com.example.audio.SoundboardSynth
 import com.example.audio.VoiceChangerEngine
 import com.example.data.FunChatStore
@@ -38,9 +39,14 @@ import com.example.model.VoicePreset
 import com.example.model.WallpaperId
 import com.example.model.ChecklistItem
 import com.example.model.ChecklistState
+import com.example.model.ChatPetType
+import com.example.model.DecisionWheelState
 import com.example.model.DedicationState
 import com.example.model.DeliveryStatus
+import com.example.model.EmojiGuessState
 import com.example.model.GiftState
+import com.example.model.RpsState
+import com.example.model.StickerState
 import com.example.model.TruthDareCardState
 import com.example.model.VibeNoteEntry
 import com.example.model.WheelState
@@ -48,6 +54,7 @@ import com.example.network.AiWingmanClient
 import com.example.network.FirebaseRestSync
 import com.example.security.PinHasher
 import com.example.security.RoomCrypto
+import com.example.utils.StickerManager
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -79,15 +86,21 @@ data class FunChatUiState(
     val isLoaded: Boolean = false,
     val isLocked: Boolean = false,
     val typingChatIds: Set<String> = emptySet(),
+    val friendTypingChatIds: Set<String> = emptySet(),
     val boredomAlertChatIds: Set<String> = emptySet(),
     val selectedEffect: MessageEffect = MessageEffect.NORMAL,
+    val selectedCapsuleMinutes: Int = 5,
     val replyTargetByChat: Map<String, ChatMessage?> = emptyMap(),
     val activeVibe: VibeType? = null,
     val vibeTriggerKey: Int = 0,
+    val nudgeTriggerKey: Int = 0,
+    val nudgeBannerText: String? = null,
     val reactionBurstEmoji: String? = null,
     val reactionBurstKey: Int = 0,
     val playingSoundId: String? = null,
     val playingVoiceId: String? = null,
+    val playingVoiceProgress: Float = 0f,
+    val voiceSpeedMultiplier: Float = 1.0f,
     val syncStatusByChat: Map<String, String> = emptyMap(),
     val syncOnlineByChat: Map<String, Boolean> = emptyMap(),
     val statusBanner: String? = null,
@@ -95,6 +108,8 @@ data class FunChatUiState(
     val ghostwriterOptions: List<GhostwriterOption> = emptyList(),
     val ghostwriterLoading: Boolean = false,
     val ghostwriterLiveBadge: Boolean = false,
+    val replySuggestionsByChat: Map<String, List<String>> = emptyMap(),
+    val replySuggestionsLoading: Boolean = false,
     val remoteVibeNotesByChat: Map<String, List<VibeNoteEntry>> = emptyMap()
 ) {
     val activeChat: ChatThread?
@@ -176,7 +191,12 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
     val uiState: StateFlow<FunChatUiState> = _uiState.asStateFlow()
 
     private var syncJob: Job? = null
+    private var appInForeground: Boolean = true
+    private var lastTypingPushMs: Long = 0L
+    private var lastNudgeSentMs: Long = 0L
+    private val seenNudgeIds = mutableSetOf<String>()
     private val roomKeys = mutableMapOf<String, SecretKeySpec>()
+    private val roomEtags = mutableMapOf<String, String?>()
     private val dryStreaksByChat = mutableMapOf<String, Int>()
 
     private val deviceTag: String by lazy {
@@ -187,13 +207,18 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     init {
-        viewModelScope.launch(safeHandler) {
+        viewModelScope.launch(Dispatchers.IO + safeHandler) {
+            StickerManager.pruneStaleTempCache(getApplication())
             val loaded = store.load()
             loaded.chats.forEach { chat ->
                 if (chat.isLiveRoom) {
                     deriveRoomKeyOrNull(chat.roomConfig)?.let { roomKeys[chat.id] = it }
                 }
             }
+            // Seed seen nudge IDs so opening app doesn't re-shake on old nudges
+            loaded.messagesByChat.values.flatten()
+                .filter { it.kind == MessageKind.NUDGE }
+                .forEach { seenNudgeIds.add(it.id) }
             _uiState.update {
                 it.copy(
                     chats = loaded.chats,
@@ -207,10 +232,19 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun onAppForegrounded() {
+        appInForeground = true
+        if (_uiState.value.isLoaded && syncJob?.isActive != true) {
+            startMultiRoomSyncLoop()
+        }
+    }
+
     fun onAppBackgrounded() {
+        appInForeground = false
+        syncJob?.cancel()
         VoiceChangerEngine.releaseAll()
         cleanupVoiceTempDirs()
-        _uiState.update { it.copy(playingVoiceId = null) }
+        _uiState.update { it.copy(playingVoiceId = null, playingVoiceProgress = 0f) }
         val s = _uiState.value.settings
         val syncLocked = FunChatStore.isAppLockEnabledSync(getApplication())
         if (syncLocked || (s.pinEnabled && s.pinHash.isNotBlank())) {
@@ -268,6 +302,73 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         _uiState.update { it.copy(activeChatId = null, selectedEffect = MessageEffect.NORMAL) }
     }
 
+    fun connectByFriendId(
+        friendName: String,
+        rawFriendId: String,
+        avatarEmoji: String? = null,
+        avatarColorIndex: Int = 1
+    ): ChatThread? {
+        val cleanName = friendName.trim()
+        if (cleanName.isEmpty()) {
+            showBanner("Enter a nickname for your friend.")
+            return null
+        }
+        val friendId = RoomCrypto.normalizeFunChatId(rawFriendId)
+        if (friendId == null) {
+            showBanner("Enter a valid FunChat ID (e.g. FC-7K2M-9P4Q).")
+            return null
+        }
+        val myId = _uiState.value.settings.myFunChatId.ifBlank {
+            RoomCrypto.generateFunChatId().also { generated ->
+                updateSettings { it.copy(myFunChatId = generated) }
+            }
+        }
+        if (friendId == myId) {
+            showBanner("That's your own FunChat ID — enter your friend's ID.")
+            return null
+        }
+        val effectiveUrl = _uiState.value.settings.roomConfig.databaseUrl.trim()
+            .ifBlank { AppConfig.DEFAULT_FIREBASE_RTDB_URL }
+        val validatedUrl = FirebaseRestSync.sanitizeAndValidateBaseUrl(effectiveUrl).getOrElse {
+            showBanner(it.message ?: "Invalid Firebase URL")
+            return null
+        }
+        val roomId = RoomCrypto.derivePairRoomId(myId, friendId)
+        val passphrase = RoomCrypto.derivePairPassphrase(myId, friendId)
+
+        // Reuse existing chat if both IDs are already paired
+        val existing = _uiState.value.chats.firstOrNull { it.roomConfig.roomId == roomId }
+        if (existing != null) {
+            _uiState.update { it.copy(activeChatId = existing.id) }
+            showBanner("Already connected with '${existing.name}'!")
+            return existing
+        }
+
+        val displayName = _uiState.value.settings.roomConfig.displayName.ifBlank { "You" }
+        val cfg = LiveRoomConfig(
+            enabled = true,
+            databaseUrl = validatedUrl,
+            roomId = roomId,
+            passphrase = passphrase,
+            displayName = displayName
+        )
+        val thread = ChatThread(
+            id = "pair_$roomId",
+            name = cleanName,
+            avatarEmoji = avatarEmoji?.takeIf { it.isNotBlank() } ?: cleanName.first().uppercase(),
+            avatarColorIndex = avatarColorIndex,
+            type = ChatType.PRIVATE_ROOM,
+            roomConfig = cfg,
+            stats = UserStats(xp = 15, streakDays = 1)
+        )
+        addThreadWithIntro(
+            thread = thread,
+            intro = "Connected with $cleanName ($friendId)! Messages sync automatically with AES-256-GCM."
+        )
+        _uiState.update { it.copy(activeChatId = thread.id) }
+        return thread
+    }
+
     fun createPrivateRoom(
         friendName: String,
         dbUrlOverride: String = "",
@@ -276,19 +377,19 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
     ): ChatThread? {
         val cleanName = friendName.trim()
         if (cleanName.isEmpty()) return null
-        val effectiveUrl = dbUrlOverride.trim().ifBlank { _uiState.value.settings.roomConfig.databaseUrl.trim() }
-        val validatedUrl = if (effectiveUrl.isNotBlank()) {
-            FirebaseRestSync.sanitizeAndValidateBaseUrl(effectiveUrl).getOrElse {
-                showBanner(it.message ?: "Invalid Firebase URL")
-                return null
-            }
-        } else ""
+        val effectiveUrl = dbUrlOverride.trim()
+            .ifBlank { _uiState.value.settings.roomConfig.databaseUrl.trim() }
+            .ifBlank { AppConfig.DEFAULT_FIREBASE_RTDB_URL }
+        val validatedUrl = FirebaseRestSync.sanitizeAndValidateBaseUrl(effectiveUrl).getOrElse {
+            showBanner(it.message ?: "Invalid Firebase URL")
+            return null
+        }
 
         val roomId = RoomCrypto.generateRoomId(12)
         val passphrase = RoomCrypto.generateRoomId(12)
         val displayName = _uiState.value.settings.roomConfig.displayName.ifBlank { "You" }
         val cfg = LiveRoomConfig(
-            enabled = validatedUrl.isNotBlank(),
+            enabled = true,
             databaseUrl = validatedUrl,
             roomId = roomId,
             passphrase = passphrase,
@@ -305,15 +406,8 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         )
         addThreadWithIntro(
             thread = thread,
-            intro = if (validatedUrl.isNotBlank()) {
-                "Private AES-256 encrypted room created! Share Room ID: $roomId"
-            } else {
-                "Private room created locally (ID: $roomId). Add your Firebase RTDB URL in Settings to sync live."
-            }
+            intro = "Private AES-256 encrypted room created! Share Room ID: $roomId"
         )
-        if (validatedUrl.isNotBlank()) {
-            updateSettings { it.copy(roomConfig = it.roomConfig.copy(databaseUrl = validatedUrl)) }
-        }
         return thread
     }
 
@@ -325,19 +419,19 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
     ): ChatThread? {
         val cleanName = groupName.trim()
         if (cleanName.isEmpty()) return null
-        val effectiveUrl = dbUrlOverride.trim().ifBlank { _uiState.value.settings.roomConfig.databaseUrl.trim() }
-        val validatedUrl = if (effectiveUrl.isNotBlank()) {
-            FirebaseRestSync.sanitizeAndValidateBaseUrl(effectiveUrl).getOrElse {
-                showBanner(it.message ?: "Invalid Firebase URL")
-                return null
-            }
-        } else ""
+        val effectiveUrl = dbUrlOverride.trim()
+            .ifBlank { _uiState.value.settings.roomConfig.databaseUrl.trim() }
+            .ifBlank { AppConfig.DEFAULT_FIREBASE_RTDB_URL }
+        val validatedUrl = FirebaseRestSync.sanitizeAndValidateBaseUrl(effectiveUrl).getOrElse {
+            showBanner(it.message ?: "Invalid Firebase URL")
+            return null
+        }
 
         val roomId = RoomCrypto.generateRoomId(12)
         val passphrase = RoomCrypto.generateRoomId(12)
         val displayName = _uiState.value.settings.roomConfig.displayName.ifBlank { "You" }
         val cfg = LiveRoomConfig(
-            enabled = validatedUrl.isNotBlank(),
+            enabled = true,
             databaseUrl = validatedUrl,
             roomId = roomId,
             passphrase = passphrase,
@@ -354,15 +448,8 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         )
         addThreadWithIntro(
             thread = thread,
-            intro = if (validatedUrl.isNotBlank()) {
-                "Fun Group Room ready! Friends join with Room ID: $roomId"
-            } else {
-                "Group room created locally (ID: $roomId). Add a Firebase RTDB URL in Settings to sync 3+ phones."
-            }
+            intro = "Fun Group Room ready! Friends join with Room ID: $roomId"
         )
-        if (validatedUrl.isNotBlank()) {
-            updateSettings { it.copy(roomConfig = it.roomConfig.copy(databaseUrl = validatedUrl)) }
-        }
         return thread
     }
 
@@ -400,17 +487,17 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
             showBanner("Passphrase must be at least 4 characters.")
             return false
         }
-        val effectiveUrl = dbUrlOverride.trim().ifBlank { _uiState.value.settings.roomConfig.databaseUrl.trim() }
-        val validatedUrl = if (effectiveUrl.isNotBlank()) {
-            FirebaseRestSync.sanitizeAndValidateBaseUrl(effectiveUrl).getOrElse {
-                showBanner(it.message ?: "Invalid Firebase URL")
-                return false
-            }
-        } else ""
+        val effectiveUrl = dbUrlOverride.trim()
+            .ifBlank { _uiState.value.settings.roomConfig.databaseUrl.trim() }
+            .ifBlank { AppConfig.DEFAULT_FIREBASE_RTDB_URL }
+        val validatedUrl = FirebaseRestSync.sanitizeAndValidateBaseUrl(effectiveUrl).getOrElse {
+            showBanner(it.message ?: "Invalid Firebase URL")
+            return false
+        }
 
         val displayName = _uiState.value.settings.roomConfig.displayName.ifBlank { "You" }
         val cfg = LiveRoomConfig(
-            enabled = validatedUrl.isNotBlank(),
+            enabled = true,
             databaseUrl = validatedUrl,
             roomId = cleanRoomId,
             passphrase = cleanPass,
@@ -425,15 +512,8 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         )
         addThreadWithIntro(
             thread = thread,
-            intro = if (validatedUrl.isNotBlank()) {
-                "Joined encrypted room $cleanRoomId. Messages sync with AES-256-GCM."
-            } else {
-                "Saved room $cleanRoomId. Add your Firebase RTDB URL in Settings to start live sync."
-            }
+            intro = "Joined encrypted room $cleanRoomId. Messages sync with AES-256-GCM."
         )
-        if (validatedUrl.isNotBlank()) {
-            updateSettings { it.copy(roomConfig = it.roomConfig.copy(databaseUrl = validatedUrl)) }
-        }
         _uiState.update { it.copy(activeChatId = thread.id) }
         return true
     }
@@ -584,6 +664,7 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun selectEffect(effect: MessageEffect) = _uiState.update { it.copy(selectedEffect = effect) }
+    fun selectCapsuleMinutes(minutes: Int) = _uiState.update { it.copy(selectedCapsuleMinutes = minutes) }
 
     fun setReplyTarget(msg: ChatMessage?) {
         val chatId = _uiState.value.activeChatId ?: return
@@ -592,6 +673,19 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun dismissBanner() = _uiState.update { it.copy(statusBanner = null) }
     fun clearVibeOverlay() = _uiState.update { it.copy(activeVibe = null) }
+    fun clearNudgeBanner() = _uiState.update { it.copy(nudgeBannerText = null) }
+
+    fun onComposerTextChanged(text: String) {
+        val chat = _uiState.value.activeChat ?: return
+        if (!chat.isLiveRoom || text.isBlank()) return
+        val now = System.currentTimeMillis()
+        if (now - lastTypingPushMs < 3_000L) return
+        lastTypingPushMs = now
+        val key = roomKeys[chat.id] ?: return
+        viewModelScope.launch(Dispatchers.IO + safeHandler) {
+            FirebaseRestSync.pushTyping(chat.roomConfig, key, deviceTag, true)
+        }
+    }
 
     fun sendUserText(rawText: String, overrideEffect: MessageEffect? = null) {
         val chat = _uiState.value.activeChat ?: return
@@ -599,26 +693,31 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         if (text.isEmpty()) return
 
         val effect = overrideEffect ?: _uiState.value.selectedEffect
+        val unlockAtMs = if (effect == MessageEffect.TIME_CAPSULE) {
+            computeCapsuleUnlockMs(_uiState.value.selectedCapsuleMinutes)
+        } else 0L
+
+        clearReplySuggestions(chat.id)
 
         // Solo @AI Chat ALWAYS replies as @AI (strictly local, never synced)
         if (chat.type == ChatType.SOLO_AI) {
-            val prompt = text.removePrefix("@AI").removePrefix("@ai").trim().ifBlank { text }
-            appendUserMessage(chat.id, text, effect)
+            val (modeHint, cleanPrompt) = parseAiModeAndPrompt(text)
+            appendUserMessage(chat.id, text, effect, unlockAtMs)
             _uiState.update { it.copy(selectedEffect = MessageEffect.NORMAL, replyTargetByChat = it.replyTargetByChat - chat.id) }
-            summonAiInChat(chat.id, prompt, _uiState.value.settings.defaultPersona)
+            summonAiInChat(chat.id, cleanPrompt, _uiState.value.settings.defaultPersona, modeHint)
             return
         }
 
         // Explicit @AI trigger inside any other chat
         if (text.startsWith("@AI", ignoreCase = true)) {
-            val prompt = text.drop(3).trim().ifBlank { _uiState.value.settings.defaultPersona.hint }
-            appendUserMessage(chat.id, text, effect)
+            val (modeHint, cleanPrompt) = parseAiModeAndPrompt(text)
+            appendUserMessage(chat.id, text, effect, unlockAtMs)
             _uiState.update { it.copy(selectedEffect = MessageEffect.NORMAL, replyTargetByChat = it.replyTargetByChat - chat.id) }
-            summonAiInChat(chat.id, prompt, _uiState.value.settings.defaultPersona)
+            summonAiInChat(chat.id, cleanPrompt, _uiState.value.settings.defaultPersona, modeHint)
             return
         }
 
-        appendUserMessage(chat.id, text, effect)
+        appendUserMessage(chat.id, text, effect, unlockAtMs)
         _uiState.update { it.copy(selectedEffect = MessageEffect.NORMAL, replyTargetByChat = it.replyTargetByChat - chat.id) }
 
         // Local per-chat Anti-Boredom Radar
@@ -638,7 +737,29 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun appendUserMessage(chatId: String, text: String, effect: MessageEffect) {
+    private fun parseAiModeAndPrompt(raw: String): Pair<String, String> {
+        val afterAi = raw.removePrefix("@AI").removePrefix("@ai").trim()
+        val firstWord = afterAi.substringBefore(' ').lowercase()
+        val rest = afterAi.substringAfter(' ', "").trim()
+        return when (firstWord) {
+            "answer", "roast", "hype", "urdu", "meme" -> firstWord to rest.ifBlank { afterAi }
+            else -> "" to afterAi.ifBlank { _uiState.value.settings.defaultPersona.hint }
+        }
+    }
+
+    private fun computeCapsuleUnlockMs(minutes: Int): Long {
+        if (minutes > 0) return System.currentTimeMillis() + minutes * 60_000L
+        val cal = java.util.Calendar.getInstance().apply {
+            add(java.util.Calendar.DAY_OF_YEAR, 1)
+            set(java.util.Calendar.HOUR_OF_DAY, 9)
+            set(java.util.Calendar.MINUTE, 0)
+            set(java.util.Calendar.SECOND, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        return cal.timeInMillis
+    }
+
+    private fun appendUserMessage(chatId: String, text: String, effect: MessageEffect, unlockAtMs: Long = 0L) {
         val state = _uiState.value
         val chat = state.chats.firstOrNull { it.id == chatId } ?: return
         val reply = state.replyTargetByChat[chatId]
@@ -648,6 +769,7 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
             senderName = chat.roomConfig.displayName.ifBlank { state.settings.roomConfig.displayName.ifBlank { "You" } },
             text = text,
             effect = effect,
+            unlockAtMs = unlockAtMs,
             replyToId = reply?.id,
             replyPreview = reply?.text?.take(48)
         )
@@ -676,8 +798,12 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         summonAiInChat(chatId, prompt, persona)
     }
 
-    private fun summonAiInChat(chatId: String, prompt: String, persona: AiPersona) {
+    private fun summonAiInChat(chatId: String, prompt: String, persona: AiPersona, modeHint: String = "") {
         val settings = _uiState.value.settings
+        val recentCtx = _uiState.value.messagesByChat[chatId].orEmpty()
+            .filter { it.sender != MessageSender.SYSTEM && !it.viewOnceBurned && it.text.isNotBlank() }
+            .takeLast(8)
+            .map { "${it.senderName}: ${it.text}" }
         _uiState.update {
             it.copy(
                 typingChatIds = it.typingChatIds + chatId,
@@ -691,13 +817,16 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                 persona = persona,
                 apiKey = settings.geminiApiKey,
                 offlineOnly = settings.offlineOnlyAi,
-                modelId = settings.geminiModelId
+                modelId = settings.geminiModelId,
+                recentContext = recentCtx,
+                modeHint = modeHint
             )
-            delay(320)
+            delay(220)
+            val aiLabel = if (modeHint.isNotBlank()) "@AI ${modeHint.replaceFirstChar { it.uppercase() }}" else "@AI ${persona.label}"
             val aiMsg = ChatMessage(
                 id = newId(),
                 sender = MessageSender.AI,
-                senderName = "@AI ${persona.label}",
+                senderName = aiLabel,
                 text = result.text,
                 kind = MessageKind.AI_REPLY,
                 aiPersona = persona,
@@ -706,6 +835,34 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
             _uiState.update { it.copy(typingChatIds = it.typingChatIds - chatId) }
             addAndPersist(chatId, aiMsg, xpGain = 12)
         }
+    }
+
+    fun fetchReplySuggestions() {
+        val chatId = _uiState.value.activeChatId ?: return
+        val msgs = _uiState.value.messagesByChat[chatId].orEmpty()
+        val latest = msgs.lastOrNull { it.sender == MessageSender.FRIEND && it.text.isNotBlank() } ?: return
+        val settings = _uiState.value.settings
+        val recentCtx = msgs.takeLast(8).filter { it.text.isNotBlank() }.map { "${it.senderName}: ${it.text}" }
+        _uiState.update { it.copy(replySuggestionsLoading = true) }
+        viewModelScope.launch(safeHandler) {
+            val chips = AiWingmanClient.generateReplySuggestions(
+                latestMessage = latest.text,
+                recentContext = recentCtx,
+                apiKey = settings.geminiApiKey,
+                offlineOnly = settings.offlineOnlyAi,
+                modelId = settings.geminiModelId
+            )
+            _uiState.update {
+                it.copy(
+                    replySuggestionsLoading = false,
+                    replySuggestionsByChat = it.replySuggestionsByChat + (chatId to chips)
+                )
+            }
+        }
+    }
+
+    fun clearReplySuggestions(chatId: String) {
+        _uiState.update { it.copy(replySuggestionsByChat = it.replySuggestionsByChat - chatId) }
     }
 
     fun openGhostwriterFor(messageText: String) {
@@ -809,21 +966,36 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
             showBanner("Audio playback is muted in Settings.")
             return
         }
-        _uiState.update { it.copy(playingVoiceId = msgId) }
+        _uiState.update { it.copy(playingVoiceId = msgId, playingVoiceProgress = 0f) }
         VoiceChangerEngine.playBase64(
             context = getApplication(),
             audioBase64 = voiceNote.audioBase64,
             preset = preset,
             scope = viewModelScope,
+            speedMultiplier = _uiState.value.voiceSpeedMultiplier,
+            onProgress = { p ->
+                _uiState.update { if (it.playingVoiceId == msgId) it.copy(playingVoiceProgress = p) else it }
+            },
             onFinished = {
-                _uiState.update { if (it.playingVoiceId == msgId) it.copy(playingVoiceId = null) else it }
+                _uiState.update {
+                    if (it.playingVoiceId == msgId) it.copy(playingVoiceId = null, playingVoiceProgress = 0f) else it
+                }
             }
         )
     }
 
+    fun cycleVoiceSpeed() {
+        val next = when (_uiState.value.voiceSpeedMultiplier) {
+            1.0f -> 1.5f
+            1.5f -> 2.0f
+            else -> 1.0f
+        }
+        _uiState.update { it.copy(voiceSpeedMultiplier = next) }
+    }
+
     fun stopVoicePlayback() {
         VoiceChangerEngine.stopPlayback()
-        _uiState.update { it.copy(playingVoiceId = null) }
+        _uiState.update { it.copy(playingVoiceId = null, playingVoiceProgress = 0f) }
     }
 
     fun launchPoll(question: String, options: List<String>) {
@@ -1313,6 +1485,188 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         awardXp(chatId, 6)
     }
 
+    fun markSpoilerRevealed(msgId: String) {
+        val chatId = _uiState.value.activeChatId ?: return
+        updateMessage(chatId, msgId) { it.copy(spoilerRevealed = true) }
+    }
+
+    fun openViewOnceSecret(msgId: String) {
+        val chatId = _uiState.value.activeChatId ?: return
+        updateMessage(chatId, msgId) { m ->
+            if (m.viewOnceBurned || m.viewOnceOpenedAt > 0L) m
+            else m.copy(viewOnceOpenedAt = System.currentTimeMillis())
+        }
+    }
+
+    fun burnViewOnceSecret(msgId: String) {
+        val chatId = _uiState.value.activeChatId ?: return
+        updateMessage(chatId, msgId) { m ->
+            m.copy(text = "🔥 Secret vanished", viewOnceBurned = true)
+        }
+    }
+
+    fun sendSticker(base64Webp: String, caption: String) {
+        val chat = _uiState.value.activeChat ?: return
+        val msg = ChatMessage(
+            id = newId(),
+            sender = MessageSender.ME,
+            senderName = myDisplayNameFor(chat),
+            text = caption.ifBlank { "Sticker 🎨" },
+            kind = MessageKind.STICKER,
+            stickerState = StickerState(base64Webp = base64Webp, caption = caption)
+        )
+        addAndPersist(chat.id, msg, xpGain = 10, isMessage = true)
+    }
+
+    fun sendNudge() {
+        val chat = _uiState.value.activeChat ?: return
+        val now = System.currentTimeMillis()
+        val elapsed = now - lastNudgeSentMs
+        if (elapsed < 15_000L) {
+            val waitSec = ((15_000L - elapsed) / 1000L).coerceAtLeast(1L)
+            showBanner("Nudge cooldown: wait ${waitSec}s! 👋")
+            return
+        }
+        lastNudgeSentMs = now
+        val myName = myDisplayNameFor(chat)
+        val msg = ChatMessage(
+            id = newId(),
+            sender = MessageSender.ME,
+            senderName = myName,
+            text = "$myName nudged you! 👋",
+            kind = MessageKind.NUDGE
+        )
+        seenNudgeIds.add(msg.id)
+        addAndPersist(chat.id, msg, xpGain = 6)
+        _uiState.update { it.copy(nudgeTriggerKey = it.nudgeTriggerKey + 1, nudgeBannerText = "You nudged ${chat.name}! 👋") }
+    }
+
+    fun selectChatPet(pet: ChatPetType) {
+        val chatId = _uiState.value.activeChatId ?: return
+        _uiState.update { state ->
+            state.copy(chats = state.chats.map { c ->
+                if (c.id == chatId) c.copy(stats = c.stats.copy(chatPet = pet)) else c
+            })
+        }
+        persistAll()
+    }
+
+    fun launchRpsGame() {
+        val chat = _uiState.value.activeChat ?: return
+        val msg = ChatMessage(
+            id = newId(),
+            sender = MessageSender.ME,
+            senderName = myDisplayNameFor(chat),
+            text = "Secret Rock-Paper-Scissors!",
+            kind = MessageKind.GAME_RPS,
+            rpsState = RpsState()
+        )
+        addAndPersist(chat.id, msg, xpGain = 12, isGame = true)
+    }
+
+    fun playRpsPick(msgId: String, pick: String) {
+        val chat = _uiState.value.activeChat ?: return
+        var won = false
+        updateMessage(chat.id, msgId) { m ->
+            val st = m.rpsState ?: return@updateMessage m
+            if (st.myPick.isNotBlank()) return@updateMessage m
+            val friendPick = if (!chat.isLiveRoom && st.friendPick.isBlank()) {
+                listOf("ROCK", "PAPER", "SCISSORS").random()
+            } else st.friendPick
+            var ms = st.myScore
+            var fs = st.friendScore
+            if (friendPick.isNotBlank() && pick != friendPick) {
+                val iWin = (pick == "ROCK" && friendPick == "SCISSORS") ||
+                    (pick == "PAPER" && friendPick == "ROCK") ||
+                    (pick == "SCISSORS" && friendPick == "PAPER")
+                if (iWin) { ms++; won = true } else fs++
+            }
+            m.copy(rpsState = st.copy(myPick = pick, friendPick = friendPick, myScore = ms, friendScore = fs))
+        }
+        if (won) {
+            recordGameWin(chat.id, 18)
+            triggerVibeOverlay(VibeType.CONFETTI)
+        }
+    }
+
+    fun nextRpsRound(msgId: String) {
+        val chatId = _uiState.value.activeChatId ?: return
+        updateMessage(chatId, msgId) { m ->
+            val st = m.rpsState ?: return@updateMessage m
+            m.copy(rpsState = st.copy(myPick = "", friendPick = "", round = st.round + 1))
+        }
+    }
+
+    fun launchDecisionWheel(title: String, options: List<String>) {
+        val chat = _uiState.value.activeChat ?: return
+        val msg = ChatMessage(
+            id = newId(),
+            sender = MessageSender.ME,
+            senderName = myDisplayNameFor(chat),
+            text = "🎡 $title",
+            kind = MessageKind.GAME_DECISION_WHEEL,
+            decisionWheelState = DecisionWheelState(title = title, options = options)
+        )
+        addAndPersist(chat.id, msg, xpGain = 14, isGame = true)
+    }
+
+    fun spinDecisionWheel(msgId: String, winnerIdx: Int, winnerLabel: String) {
+        val chatId = _uiState.value.activeChatId ?: return
+        updateMessage(chatId, msgId) { m ->
+            val st = m.decisionWheelState ?: return@updateMessage m
+            m.copy(
+                decisionWheelState = st.copy(selectedIndex = winnerIdx, spinCount = st.spinCount + 1),
+                text = "🎡 ${st.title} → $winnerLabel"
+            )
+        }
+        awardXp(chatId, 8)
+        triggerVibeOverlay(VibeType.CONFETTI)
+    }
+
+    fun launchEmojiGuessDuel(clue: String, answer: String) {
+        val chat = _uiState.value.activeChat ?: return
+        val msg = ChatMessage(
+            id = newId(),
+            sender = MessageSender.ME,
+            senderName = myDisplayNameFor(chat),
+            text = "🎭 Guess: $clue",
+            kind = MessageKind.GAME_EMOJI_GUESS,
+            emojiGuessState = EmojiGuessState(clue = clue, answer = answer)
+        )
+        addAndPersist(chat.id, msg, xpGain = 12, isGame = true)
+    }
+
+    fun submitEmojiGuess(msgId: String, guess: String) {
+        val chatId = _uiState.value.activeChatId ?: return
+        var solvedNow = false
+        updateMessage(chatId, msgId) { m ->
+            val st = m.emojiGuessState ?: return@updateMessage m
+            if (st.solved) return@updateMessage m
+            val correct = guess.trim().equals(st.answer.trim(), ignoreCase = true)
+            if (correct) solvedNow = true
+            m.copy(
+                emojiGuessState = st.copy(
+                    lastGuess = guess.trim(),
+                    solved = correct,
+                    attempts = st.attempts + 1
+                )
+            )
+        }
+        if (solvedNow) {
+            recordGameWin(chatId, 25)
+            triggerVibeOverlay(VibeType.FIREWORKS)
+        }
+    }
+
+    private fun recordGameWin(chatId: String, xpPoints: Int) {
+        _uiState.update { state ->
+            state.copy(chats = state.chats.map { c ->
+                if (c.id == chatId) c.copy(stats = c.stats.copy(xp = c.stats.xp + xpPoints, gamesWon = c.stats.gamesWon + 1)) else c
+            })
+        }
+        persistAll()
+    }
+
     fun setTheme(themeId: FunThemeId) = updateSettings { it.copy(themeId = themeId) }
     fun setWallpaper(wallpaperId: WallpaperId) = updateSettings { it.copy(wallpaperId = wallpaperId) }
     fun setBubbleStyle(style: BubbleStyle) = updateSettings { it.copy(bubbleStyle = style) }
@@ -1338,10 +1692,10 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                 return
             }
             updateSettings { it.copy(roomConfig = it.roomConfig.copy(databaseUrl = res.getOrThrow())) }
-            showBanner("Default Firebase RTDB URL saved.")
+            showBanner("Custom Firebase RTDB URL saved.")
         } else {
-            updateSettings { it.copy(roomConfig = it.roomConfig.copy(databaseUrl = "")) }
-            showBanner("Default Firebase URL cleared.")
+            updateSettings { it.copy(roomConfig = it.roomConfig.copy(databaseUrl = AppConfig.DEFAULT_FIREBASE_RTDB_URL)) }
+            showBanner("Reset to default FunChat database URL.")
         }
     }
 
@@ -1359,7 +1713,8 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         val chat = _uiState.value.activeChat ?: return
         val key = roomKeys[chat.id]
         if (chat.isLiveRoom && key != null) {
-            viewModelScope.launch(safeHandler) {
+            viewModelScope.launch(Dispatchers.IO + safeHandler) {
+                FirebaseRestSync.pushPresence(chat.roomConfig, key, deviceTag, mood)
                 FirebaseRestSync.pushMood(chat.roomConfig, key, deviceTag, mood)
             }
         }
@@ -1368,21 +1723,25 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
     fun wipeAllLocalData() {
         syncJob?.cancel()
         roomKeys.clear()
+        roomEtags.clear()
         dryStreaksByChat.clear()
         viewModelScope.launch(safeHandler) {
             store.wipeAll()
             val now = System.currentTimeMillis()
             val solo = store.defaultSoloAiThread(now)
             val emptyMap = mapOf(solo.id to FunPacks.soloAiSeedMessages())
+            val freshId = RoomCrypto.generateFunChatId()
+            val freshSettings = AppSettings(myFunChatId = freshId)
             store.saveAllChatsAndMessages(listOf(solo), emptyMap)
+            store.saveSettings(freshSettings)
             _uiState.update {
                 FunChatUiState(
                     chats = listOf(solo),
                     messagesByChat = emptyMap,
                     activeChatId = null,
-                    settings = AppSettings(),
+                    settings = freshSettings,
                     isLoaded = true,
-                    statusBanner = "All chats & local data wiped (Solo @AI reset)."
+                    statusBanner = "All chats & local data wiped (new ID: $freshId)."
                 )
             }
         }
@@ -1390,26 +1749,54 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun startMultiRoomSyncLoop() {
         syncJob?.cancel()
-        syncJob = viewModelScope.launch(safeHandler) {
-            var backoffMs = 3200L
-            while (isActive) {
+        syncJob = viewModelScope.launch(Dispatchers.IO + safeHandler) {
+            var backoffMs = 3400L
+            while (isActive && appInForeground) {
                 val liveChats = _uiState.value.chats.filter { it.isLiveRoom }
                 if (liveChats.isEmpty()) {
-                    delay(4000L)
+                    delay(4500L)
                     continue
                 }
                 var anyError = false
+                var anyChanged = false
                 for (chat in liveChats) {
                     val key = roomKeys[chat.id] ?: deriveRoomKeyOrNull(chat.roomConfig)?.also { roomKeys[chat.id] = it } ?: continue
-                    val result = FirebaseRestSync.pullRoom(chat.roomConfig, key, deviceTag)
+                    val prevEtag = roomEtags[chat.id]
+                    val result = FirebaseRestSync.pullRoom(chat.roomConfig, key, deviceTag, prevEtag)
                     if (result.isSuccess) {
                         val pulled = result.getOrThrow()
+                        roomEtags[chat.id] = pulled.etag
+                        if (pulled.notModified) {
+                            _uiState.update { st ->
+                                st.copy(syncOnlineByChat = st.syncOnlineByChat + (chat.id to true))
+                            }
+                            continue
+                        }
+                        anyChanged = true
+                        // Detect incoming Nudge or Vibe Bomb events
+                        val newestNudge = pulled.messages.lastOrNull {
+                            it.kind == MessageKind.NUDGE && it.sender == MessageSender.FRIEND && it.id !in seenNudgeIds
+                        }
+                        if (newestNudge != null) {
+                            seenNudgeIds.add(newestNudge.id)
+                            _uiState.update {
+                                it.copy(
+                                    nudgeTriggerKey = it.nudgeTriggerKey + 1,
+                                    nudgeBannerText = "${newestNudge.senderName} nudged you! 👋"
+                                )
+                            }
+                        }
                         _uiState.update { state ->
                             val existingList = state.messagesByChat[chat.id].orEmpty()
                             val merged = mergeMessages(existingList, pulled.messages)
                             val newItems = merged.size - existingList.size
                             val unreadBump = if (state.activeChatId != chat.id && newItems > 0 && !chat.isMuted) newItems else 0
                             val lastTs = merged.lastOrNull()?.timestamp ?: chat.lastActivityAt
+                            val nextFriendTyping = if (pulled.friendTyping) {
+                                state.friendTypingChatIds + chat.id
+                            } else {
+                                state.friendTypingChatIds - chat.id
+                            }
                             state.copy(
                                 chats = state.chats.map { c ->
                                     if (c.id == chat.id) c.copy(
@@ -1419,6 +1806,7 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                                     ) else c
                                 },
                                 messagesByChat = state.messagesByChat + (chat.id to merged),
+                                friendTypingChatIds = nextFriendTyping,
                                 remoteVibeNotesByChat = state.remoteVibeNotesByChat + (
                                     chat.id to pulled.vibeNotes.map { rv ->
                                         VibeNoteEntry(
@@ -1448,8 +1836,8 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                         }
                     }
                 }
-                persistAll()
-                backoffMs = if (anyError) (backoffMs * 2).coerceAtMost(20_000L) else 3200L
+                if (anyChanged) persistAll()
+                backoffMs = if (anyError) (backoffMs * 2).coerceAtMost(20_000L) else 3400L
                 delay(backoffMs)
             }
         }
@@ -1463,10 +1851,15 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
             val existing = map[r.id]
             map[r.id] = if (existing != null) {
                 // Keep local tap timestamp stable so incoming updates never reorder outgoing messages
+                val burned = existing.viewOnceBurned || r.viewOnceBurned
                 r.copy(
                     timestamp = existing.timestamp,
                     isPinned = existing.isPinned || r.isPinned,
                     scratchRevealed = existing.scratchRevealed || r.scratchRevealed,
+                    spoilerRevealed = existing.spoilerRevealed || r.spoilerRevealed,
+                    viewOnceBurned = burned,
+                    viewOnceOpenedAt = if (existing.viewOnceOpenedAt > 0L) existing.viewOnceOpenedAt else r.viewOnceOpenedAt,
+                    text = if (burned) "🔥 Secret vanished" else r.text,
                     deliveryStatus = DeliveryStatus.SENT,
                     giftState = when {
                         existing.giftState != null && r.giftState != null ->

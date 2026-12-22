@@ -34,6 +34,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Reply
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -41,7 +42,6 @@ import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.Icon
@@ -117,6 +117,8 @@ fun ChatMessageRow(
     message: ChatMessage,
     playingSoundId: String?,
     playingVoiceId: String? = null,
+    playingVoiceProgress: Float = 0f,
+    voiceSpeedMultiplier: Float = 1.0f,
     showSenderName: Boolean = false,
     onReact: (String) -> Unit,
     onReply: () -> Unit,
@@ -128,12 +130,21 @@ fun ChatMessageRow(
     onPlayVoice: (VoiceNoteState, VoicePreset) -> Unit = { _, _ -> },
     onStopVoice: () -> Unit = {},
     onVoicePresetChange: (VoicePreset) -> Unit = {},
+    onCycleVoiceSpeed: () -> Unit = {},
     onPollVote: (Int) -> Unit = {},
     onOpenGift: () -> Unit = {},
     onToggleChecklistItem: (String) -> Unit = {},
     onTriggerVibe: (VibeType) -> Unit,
     onScratchRevealed: () -> Unit,
+    onSpoilerRevealed: () -> Unit = {},
+    onViewOnceOpened: () -> Unit = {},
+    onViewOnceBurned: () -> Unit = {},
+    onAddToDoodle: (List<DoodleStroke>) -> Unit = {},
     onWheelSpin: (Int, String, String) -> Unit,
+    onDecisionWheelSpin: (Int, String) -> Unit = { _, _ -> },
+    onRpsPick: (String) -> Unit = {},
+    onRpsNextRound: () -> Unit = {},
+    onEmojiGuessSubmit: (String) -> Unit = {},
     onTttMove: (Int) -> Unit,
     onTttReset: () -> Unit,
     onLikelyVote: (String) -> Unit,
@@ -228,7 +239,7 @@ fun ChatMessageRow(
 
         Box(
             modifier = Modifier
-                .offset { IntOffset(swipeOffsetX.roundToInt(), 0) }
+                .graphicsLayer { translationX = swipeOffsetX }
                 .pointerInput(message.id) {
                     detectHorizontalDragGestures(
                         onDragEnd = {
@@ -260,7 +271,10 @@ fun ChatMessageRow(
                 tonalElevation = if (isMe) 2.dp else 1.dp,
                 modifier = Modifier
                     .widthIn(max = 305.dp)
-                    .scale(slamScale.value)
+                    .graphicsLayer {
+                        scaleX = slamScale.value
+                        scaleY = slamScale.value
+                    }
                     .then(
                         if (bubbleStyle == BubbleStyle.STITCHED_RIBBON) {
                             Modifier.drawWithContent {
@@ -365,7 +379,7 @@ fun ChatMessageRow(
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
-                                            if (isPlaying) Icons.Rounded.VolumeUp else Icons.Rounded.PlayArrow,
+                                            if (isPlaying) Icons.AutoMirrored.Rounded.VolumeUp else Icons.Rounded.PlayArrow,
                                             contentDescription = "Play ${sound.label}",
                                             tint = fgColor
                                         )
@@ -393,7 +407,8 @@ fun ChatMessageRow(
                             DoodleReplayCard(
                                 strokes = message.doodleStrokes,
                                 caption = message.text,
-                                fgColor = fgColor
+                                fgColor = fgColor,
+                                onAddToDoodle = { onAddToDoodle(message.doodleStrokes) }
                             )
                         }
 
@@ -475,10 +490,13 @@ fun ChatMessageRow(
                                 VoiceNoteCardContent(
                                     voiceNote = vn,
                                     isPlaying = playingVoiceId == message.id,
+                                    progress = if (playingVoiceId == message.id) playingVoiceProgress else 0f,
+                                    speedMultiplier = voiceSpeedMultiplier,
                                     fgColor = fgColor,
                                     onPlay = { preset -> onPlayVoice(vn, preset) },
                                     onStop = onStopVoice,
-                                    onPresetChange = onVoicePresetChange
+                                    onPresetChange = onVoicePresetChange,
+                                    onCycleSpeed = onCycleVoiceSpeed
                                 )
                             } ?: Text(message.text, style = MaterialTheme.typography.bodyMedium, color = fgColor)
                         }
@@ -535,11 +553,69 @@ fun ChatMessageRow(
                             } ?: Text(message.text, style = MaterialTheme.typography.bodyMedium, color = fgColor)
                         }
 
+                        MessageKind.STICKER -> {
+                            message.stickerState?.let { stk ->
+                                StickerBubbleContent(sticker = stk, fgColor = fgColor)
+                            } ?: Text(message.text, style = MaterialTheme.typography.bodyMedium, color = fgColor)
+                        }
+
+                        MessageKind.GAME_RPS -> {
+                            message.rpsState?.let { rps ->
+                                SecretRpsCard(
+                                    state = rps,
+                                    fgColor = fgColor,
+                                    accentColor = palette.sparkColor,
+                                    onPick = onRpsPick,
+                                    onNextRound = onRpsNextRound
+                                )
+                            }
+                        }
+
+                        MessageKind.GAME_DECISION_WHEEL -> {
+                            message.decisionWheelState?.let { dw ->
+                                DecisionWheelCard(
+                                    state = dw,
+                                    fgColor = fgColor,
+                                    accentColor = palette.sparkColor,
+                                    onSpinWinner = onDecisionWheelSpin
+                                )
+                            }
+                        }
+
+                        MessageKind.GAME_EMOJI_GUESS -> {
+                            message.emojiGuessState?.let { eg ->
+                                EmojiGuessCard(
+                                    state = eg,
+                                    fgColor = fgColor,
+                                    accentColor = palette.sparkColor,
+                                    onSubmitGuess = onEmojiGuessSubmit
+                                )
+                            }
+                        }
+
+                        MessageKind.NUDGE -> {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text("👋", fontSize = 24.sp)
+                                Text(
+                                    text = message.text.ifBlank { "${message.senderName} nudged you!" },
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = fgColor
+                                )
+                            }
+                        }
+
                         else -> {
                             StyledTextMessageBody(
                                 message = message,
                                 fgColor = fgColor,
-                                onScratchRevealed = onScratchRevealed
+                                accentColor = palette.sparkColor,
+                                onScratchRevealed = onScratchRevealed,
+                                onSpoilerRevealed = onSpoilerRevealed,
+                                onViewOnceOpened = onViewOnceOpened,
+                                onViewOnceBurned = onViewOnceBurned
                             )
                         }
                     }
@@ -734,7 +810,11 @@ private fun SystemBannerChip(text: String, modifier: Modifier = Modifier) {
 private fun StyledTextMessageBody(
     message: ChatMessage,
     fgColor: Color,
-    onScratchRevealed: () -> Unit
+    accentColor: Color,
+    onScratchRevealed: () -> Unit,
+    onSpoilerRevealed: () -> Unit,
+    onViewOnceOpened: () -> Unit,
+    onViewOnceBurned: () -> Unit
 ) {
     when (message.effect) {
         MessageEffect.SLAM -> {
@@ -779,6 +859,33 @@ private fun StyledTextMessageBody(
                 alreadyRevealed = message.scratchRevealed,
                 fgColor = fgColor,
                 onRevealed = onScratchRevealed
+            )
+        }
+        MessageEffect.SPOILER -> {
+            SpoilerBlurCard(
+                text = message.text,
+                revealed = message.spoilerRevealed,
+                fgColor = fgColor,
+                onReveal = onSpoilerRevealed
+            )
+        }
+        MessageEffect.VIEW_ONCE -> {
+            ViewOnceBurnCard(
+                text = message.text,
+                openedAtMs = message.viewOnceOpenedAt,
+                burned = message.viewOnceBurned,
+                fgColor = fgColor,
+                accentColor = accentColor,
+                onOpen = onViewOnceOpened,
+                onBurnComplete = onViewOnceBurned
+            )
+        }
+        MessageEffect.TIME_CAPSULE -> {
+            TimeCapsuleCard(
+                text = message.text,
+                unlockAtMs = message.unlockAtMs,
+                fgColor = fgColor,
+                accentColor = accentColor
             )
         }
         MessageEffect.NORMAL -> {
@@ -882,7 +989,8 @@ fun ScratchToRevealCard(
 fun DoodleReplayCard(
     strokes: List<DoodleStroke>,
     caption: String,
-    fgColor: Color
+    fgColor: Color,
+    onAddToDoodle: () -> Unit = {}
 ) {
     var replayKey by remember { mutableIntStateOf(0) }
     var drawnPointLimit by remember(replayKey, strokes) { mutableIntStateOf(0) }
@@ -959,11 +1067,34 @@ fun DoodleReplayCard(
                 )
             }
         }
-        Text(
-            text = caption.ifBlank { "Tap doodle to replay stroke-by-stroke" },
-            style = MaterialTheme.typography.bodySmall,
-            color = fgColor.copy(alpha = 0.85f)
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = caption.ifBlank { "Tap to replay" },
+                style = MaterialTheme.typography.bodySmall,
+                color = fgColor.copy(alpha = 0.85f),
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = fgColor.copy(alpha = 0.16f),
+                modifier = Modifier
+                    .clickable { onAddToDoodle() }
+                    .padding(start = 6.dp)
+            ) {
+                Text(
+                    text = "🎨 Add to Doodle",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = fgColor,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
+        }
     }
 }
 
@@ -1023,18 +1154,26 @@ fun BreakingNewsCardContent(news: NewsState) {
 private fun VoiceNoteCardContent(
     voiceNote: VoiceNoteState,
     isPlaying: Boolean,
+    progress: Float,
+    speedMultiplier: Float,
     fgColor: Color,
     onPlay: (VoicePreset) -> Unit,
     onStop: () -> Unit,
-    onPresetChange: (VoicePreset) -> Unit
+    onPresetChange: (VoicePreset) -> Unit,
+    onCycleSpeed: () -> Unit
 ) {
     val activePreset = voiceNote.preset
     val durationSec = (voiceNote.durationMs / 1000L).coerceAtLeast(1L)
+    val speedLabel = when (speedMultiplier) {
+        1.5f -> "1.5x"
+        2.0f -> "2x"
+        else -> "1x"
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             IconButton(
@@ -1050,15 +1189,36 @@ private fun VoiceNoteCardContent(
                 )
             }
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "${activePreset.emoji} Voice Note • ${durationSec}s",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = fgColor
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "${activePreset.emoji} Voice • ${durationSec}s",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = fgColor
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = fgColor.copy(alpha = 0.22f),
+                        modifier = Modifier
+                            .clickable { onCycleSpeed() }
+                            .testTag("voice_speed_toggle")
+                    ) {
+                        Text(
+                            text = speedLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = fgColor,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                }
                 Spacer(Modifier.height(4.dp))
                 AnimatedWaveform(
                     isPlaying = isPlaying,
                     barColor = fgColor,
+                    progress = progress,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(22.dp)

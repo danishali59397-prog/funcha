@@ -28,22 +28,33 @@ import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.random.Random
 
+import androidx.compose.ui.draw.drawWithCache
+
 /**
  * Full-screen atmospheric wallpaper supporting Theme Glow AND 4 illustrated Compose Canvas wallpapers.
+ * Uses drawWithCache so brushes, paths, and geometry are built once per size/theme change.
  */
 @Composable
 fun Modifier.funChatIllustratedWallpaper(wallpaperId: WallpaperId): Modifier {
     val palette = LocalFunPalette.current
-    return this.drawBehind {
-        drawIllustratedWallpaperScene(
-            wallpaperId = wallpaperId,
-            bgTop = palette.bgTop,
-            bgBottom = palette.bgBottom,
-            orbA = palette.orbA,
-            orbB = palette.orbB,
-            accent = palette.accentGlow,
-            isDark = palette.id.isDark
-        )
+    return this.drawWithCache {
+        val bgTop = palette.bgTop
+        val bgBottom = palette.bgBottom
+        val orbA = palette.orbA
+        val orbB = palette.orbB
+        val accent = palette.accentGlow
+        val isDark = palette.id.isDark
+        onDrawBehind {
+            drawIllustratedWallpaperScene(
+                wallpaperId = wallpaperId,
+                bgTop = bgTop,
+                bgBottom = bgBottom,
+                orbA = orbA,
+                orbB = orbB,
+                accent = accent,
+                isDark = isDark
+            )
+        }
     }
 }
 

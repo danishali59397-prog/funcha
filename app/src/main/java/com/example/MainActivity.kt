@@ -105,12 +105,14 @@ fun FunChatRoot(
     var currentTab by rememberSaveable { mutableStateOf(FunTab.CHATS) }
     var showConnectSheet by remember { mutableStateOf(false) }
 
-    // Trigger PIN lock immediately on backgrounding (ON_PAUSE and ON_STOP)
+    // Trigger PIN lock immediately on backgrounding (ON_PAUSE and ON_STOP) and resume sync on ON_START
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
-                vm.onAppBackgrounded()
+            when (event) {
+                Lifecycle.Event.ON_START -> vm.onAppForegrounded()
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> vm.onAppBackgrounded()
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -272,6 +274,9 @@ fun FunChatRoot(
                                                 },
                                                 onJoinRoom = { name, rId, pass, url, isGroup ->
                                                     vm.joinFriendRoom(name, rId, pass, url, isGroup)
+                                                },
+                                                onConnectByFriendId = { name, friendId, emo, colorIdx ->
+                                                    vm.connectByFriendId(name, friendId, emo, colorIdx)
                                                 },
                                                 onUpdateAvatar = vm::updateChatAvatar,
                                                 onUpdateVibeNote = vm::updateMyVibeNote,

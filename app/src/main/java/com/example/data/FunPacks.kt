@@ -205,13 +205,27 @@ object FunPacks {
 
     fun pickOfflineReply(persona: AiPersona, prompt: String): String {
         val lower = prompt.lowercase()
+        // Smart offline topic matching for common intents even without an API key
+        when {
+            "meme" in lower -> return "TOP: ME SAYING 'BAS 5 MIN'\nBOTTOM: STILL IN BLANKET 2 HOURS LATER 😂"
+            "urdu" in lower && ("translate" in lower || "meaning" in lower) ->
+                return "Offline quick tip: Add a Gemini API key in Settings for instant full translation — tab tak chai peelo! ☕"
+            "translate" in lower ->
+                return "Offline mode can't run live translations yet. Add an optional Gemini key in Settings for instant multi-language replies! ✨"
+            "code" in lower || "kotlin" in lower || "python" in lower || "study" in lower || "exam" in lower ->
+                return "Study/Code boost 📚: Break the task into 25-min focus sprints, solve 1 small bug/problem at a time, and reward yourself with chai! (Add a Gemini key in Settings for full live tutoring.)"
+            "advice" in lower || "help" in lower || "sad" in lower || "stress" in lower ->
+                return "Deep breath 💛 One step at a time — drink some water, text someone who makes you laugh, and remember tough hours pass fast!"
+            "joke" in lower -> return roasts.random()
+            "shayari" in lower || "poetry" in lower -> return shayari.random()
+            "hype" in lower || "compliment" in lower -> return "Certified legend vibes right here — keep shining, everyone notices your energy! 🔥👑"
+            "chai" in lower && persona == AiPersona.ROASTER -> return "Tumhari chai bina meri yaad ke hamesha feeki reh jaati hai, maan jao! ☕😂"
+            "late" in lower || "time" in lower -> if (persona == AiPersona.ROASTER) return roasts[3]
+            "food" in lower || "hungry" in lower || "pizza" in lower || "biryani" in lower ->
+                return "Bhookh ka button tumhara hamesha ON rehta hai — fridge ko bhi dar lagta hai! 🍕🍛"
+        }
         return when (persona) {
-            AiPersona.ROASTER -> when {
-                "chai" in lower -> "Tumhari chai bina meri yaad ke hamesha feeki reh jaati hai, maan jao! ☕😂"
-                "late" in lower || "time" in lower -> roasts[3]
-                "food" in lower || "hungry" in lower || "pizza" in lower -> "Bhookh ka button tumhara hamesha ON rehta hai — fridge ko bhi dar lagta hai! 🍕"
-                else -> roasts.random()
-            }
+            AiPersona.ROASTER -> roasts.random()
             AiPersona.SHAYAR -> when {
                 "chai" in lower -> shayari[0]
                 "rain" in lower || "baarish" in lower -> shayari[4]
@@ -223,6 +237,11 @@ object FunPacks {
                 "Try one of these replies:\n• Funny: ${opts[0].text}\n• Cute: ${opts[1].text}\n• Savage: ${opts[2].text}"
             }
         }
+    }
+
+    fun suggestRepliesOffline(latestMessage: String): List<String> {
+        val opts = ghostwriterOptions(latestMessage)
+        return opts.map { it.text.take(44) }
     }
 
     fun ghostwriterOptions(sourceText: String): List<GhostwriterOption> {

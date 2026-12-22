@@ -18,7 +18,9 @@ import com.example.model.FunThemeId
 import com.example.model.LiveRoomConfig
 import com.example.model.MessageJsonCodec
 import com.example.model.MoodStatus
+import com.example.AppConfig
 import com.example.model.UserStats
+import com.example.security.RoomCrypto
 import kotlinx.coroutines.flow.first
 import org.json.JSONArray
 import org.json.JSONObject
@@ -70,6 +72,7 @@ class FunChatStore(private val context: Context) {
         val PIN_SALT = stringPreferencesKey("pin_salt")
         val MY_MOOD = stringPreferencesKey("my_mood")
         val MY_VIBE_NOTE = stringPreferencesKey("my_vibe_note")
+        val MY_FUNCHAT_ID = stringPreferencesKey("my_funchat_id")
         val FRIEND_MOOD = stringPreferencesKey("friend_mood")
         val SOUND_ENABLED = booleanPreferencesKey("sound_enabled")
         val ROOM_ENABLED = booleanPreferencesKey("room_enabled")
@@ -91,6 +94,11 @@ class FunChatStore(private val context: Context) {
 
     suspend fun load(): LoadedSnapshot {
         val prefs = context.funChatDataStore.data.first()
+        val existingFunChatId = prefs[Keys.MY_FUNCHAT_ID]?.let { RoomCrypto.normalizeFunChatId(it) }
+        val resolvedFunChatId = existingFunChatId ?: RoomCrypto.generateFunChatId()
+        val resolvedDbUrl = prefs[Keys.ROOM_DB_URL]?.takeIf { it.isNotBlank() }
+            ?: AppConfig.DEFAULT_FIREBASE_RTDB_URL
+
         val settings = AppSettings(
             themeId = enumOrDefault(prefs[Keys.THEME_ID], FunThemeId.MIDNIGHT_AURORA),
             wallpaperId = enumOrDefault(prefs[Keys.WALLPAPER_ID], com.example.model.WallpaperId.THEME_DEFAULT),
@@ -105,16 +113,25 @@ class FunChatStore(private val context: Context) {
             pinSalt = prefs[Keys.PIN_SALT] ?: "",
             myMood = enumOrDefault(prefs[Keys.MY_MOOD], MoodStatus.NEED_CHAI),
             myVibeNote = prefs[Keys.MY_VIBE_NOTE] ?: "Chai craving ☕",
+            myFunChatId = resolvedFunChatId,
             friendMood = enumOrDefault(prefs[Keys.FRIEND_MOOD], MoodStatus.DRAMA),
             soundEnabled = prefs[Keys.SOUND_ENABLED] ?: true,
             roomConfig = LiveRoomConfig(
                 enabled = prefs[Keys.ROOM_ENABLED] ?: false,
-                databaseUrl = prefs[Keys.ROOM_DB_URL] ?: "",
+                databaseUrl = resolvedDbUrl,
                 roomId = prefs[Keys.ROOM_ID] ?: "",
                 passphrase = prefs[Keys.ROOM_PASS] ?: "",
                 displayName = prefs[Keys.DISPLAY_NAME] ?: "You"
             )
         )
+        if (existingFunChatId == null || prefs[Keys.ROOM_DB_URL].isNullOrBlank()) {
+            context.funChatDataStore.edit {
+                it[Keys.MY_FUNCHAT_ID] = resolvedFunChatId
+                if (it[Keys.ROOM_DB_URL].isNullOrBlank()) {
+                    it[Keys.ROOM_DB_URL] = AppConfig.DEFAULT_FIREBASE_RTDB_URL
+                }
+            }
+        }
 
         val rawStats = prefs[Keys.STATS]
         val stats = rawStats?.let {
@@ -281,10 +298,13 @@ class FunChatStore(private val context: Context) {
             prefs[Keys.PIN_SALT] = settings.pinSalt
             prefs[Keys.MY_MOOD] = settings.myMood.name
             prefs[Keys.MY_VIBE_NOTE] = settings.myVibeNote
+            if (settings.myFunChatId.isNotBlank()) {
+                prefs[Keys.MY_FUNCHAT_ID] = settings.myFunChatId
+            }
             prefs[Keys.FRIEND_MOOD] = settings.friendMood.name
             prefs[Keys.SOUND_ENABLED] = settings.soundEnabled
             prefs[Keys.ROOM_ENABLED] = settings.roomConfig.enabled
-            prefs[Keys.ROOM_DB_URL] = settings.roomConfig.databaseUrl
+            prefs[Keys.ROOM_DB_URL] = settings.roomConfig.databaseUrl.ifBlank { AppConfig.DEFAULT_FIREBASE_RTDB_URL }
             prefs[Keys.ROOM_ID] = settings.roomConfig.roomId
             prefs[Keys.ROOM_PASS] = settings.roomConfig.passphrase
             prefs[Keys.DISPLAY_NAME] = settings.roomConfig.displayName
@@ -324,8 +344,9 @@ class FunChatStore(private val context: Context) {
             put("autoClear", settings.autoClear.name)
             put("myMood", settings.myMood.name)
             put("myVibeNote", settings.myVibeNote)
+            put("myFunChatId", settings.myFunChatId)
             put("soundEnabled", settings.soundEnabled)
-            put("dbUrl", settings.roomConfig.databaseUrl)
+            put("dbUrl", settings.roomConfig.databaseUrl.ifBlank { AppConfig.DEFAULT_FIREBASE_RTDB_URL })
             put("displayName", settings.roomConfig.displayName)
         }
         return JSONObject().apply {
@@ -373,9 +394,12 @@ class FunChatStore(private val context: Context) {
                 autoClear = enumOrDefault(sObj.optString("autoClear"), AutoClearOption.OFF),
                 myMood = enumOrDefault(sObj.optString("myMood"), currentSettings.myMood),
                 myVibeNote = sObj.optString("myVibeNote", currentSettings.myVibeNote),
+                myFunChatId = sObj.optString("myFunChatId", currentSettings.myFunChatId)
+                    .let { RoomCrypto.normalizeFunChatId(it) ?: currentSettings.myFunChatId.ifBlank { RoomCrypto.generateFunChatId() } },
                 soundEnabled = sObj.optBoolean("soundEnabled", currentSettings.soundEnabled),
                 roomConfig = currentSettings.roomConfig.copy(
-                    databaseUrl = sObj.optString("dbUrl", currentSettings.roomConfig.databaseUrl),
+                    databaseUrl = sObj.optString("dbUrl", currentSettings.roomConfig.databaseUrl)
+                        .ifBlank { AppConfig.DEFAULT_FIREBASE_RTDB_URL },
                     displayName = sObj.optString("displayName", currentSettings.roomConfig.displayName)
                 )
             )

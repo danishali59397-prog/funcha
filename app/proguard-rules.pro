@@ -1,21 +1,27 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# FunChat R8 release optimization rules (narrow & safe for JSON, OkHttp, Crypto, DataStore)
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Preserve FunChat models & enums used with JSONObject codecs and Backup/Restore
+-keep class com.example.model.** { *; }
+-keepclassmembers enum com.example.model.** {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Preserve sync DTOs & crypto envelopes
+-keep class com.example.network.** { *; }
+-keep class com.example.security.** { *; }
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Keep org.json safely
+-keep class org.json.** { *; }
+
+# Suppress harmless optional warnings from OkHttp / platform reflection
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-dontwarn javax.annotation.**
+-dontwarn org.conscrypt.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.openjsse.**
+
+# Preserve source lines for readable crash reports without inflating APK
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile

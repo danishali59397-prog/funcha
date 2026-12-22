@@ -1,9 +1,14 @@
 package com.example.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -16,12 +21,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Backup
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteForever
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PhonelinkSetup
 import androidx.compose.material.icons.rounded.Restore
@@ -50,9 +60,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.example.AppConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -90,7 +102,11 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     var apiKeyDraft by remember(settings.geminiApiKey) { mutableStateOf(settings.geminiApiKey) }
     var modelIdDraft by remember(settings.geminiModelId) { mutableStateOf(settings.geminiModelId) }
-    var dbUrlDraft by remember(settings.roomConfig.databaseUrl) { mutableStateOf(settings.roomConfig.databaseUrl) }
+    var dbUrlDraft by remember(settings.roomConfig.databaseUrl) {
+        mutableStateOf(settings.roomConfig.databaseUrl.ifBlank { AppConfig.DEFAULT_FIREBASE_RTDB_URL })
+    }
+    var showAdvancedDb by remember { mutableStateOf(false) }
+    var copiedFunChatId by remember { mutableStateOf(false) }
     var showPinDialog by remember { mutableStateOf(false) }
     var pinDraft by remember { mutableStateOf("") }
     var showWipeConfirm by remember { mutableStateOf(false) }
@@ -178,7 +194,7 @@ fun SettingsScreen(
             Text("⚙️ Settings & Privacy Shield", style = MaterialTheme.typography.headlineSmall)
         }
 
-        // Connect 2 Phones / Default Firebase URL Card
+        // Your FunChat ID & Live Rooms Card
         item {
             Surface(
                 shape = RoundedCornerShape(20.dp),
@@ -186,39 +202,126 @@ fun SettingsScreen(
                 border = BorderStroke(1.dp, palette.accentGlow.copy(alpha = 0.45f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Rounded.PhonelinkSetup, contentDescription = null, tint = palette.accentGlow)
-                        Text("Live Rooms & Firebase RTDB", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+                        Text("Your FunChat ID & Live Rooms", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
                     }
+
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = palette.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "SHARE WITH FRIENDS",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = palette.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                                )
+                                Text(
+                                    text = settings.myFunChatId.ifBlank { "Generating..." },
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontFamily = FontFamily.Monospace
+                                    ),
+                                    color = palette.colorScheme.onPrimaryContainer
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    cb.setPrimaryClip(ClipData.newPlainText("FunChat ID", settings.myFunChatId))
+                                    copiedFunChatId = true
+                                },
+                                modifier = Modifier.testTag("settings_copy_my_id_btn")
+                            ) {
+                                Icon(
+                                    if (copiedFunChatId) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                    contentDescription = "Copy FunChat ID",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (copiedFunChatId) "Copied" else "Copy ID")
+                            }
+                        }
+                    }
+
                     Text(
                         text = if (activeRoomConfig.enabled) {
                             "Active Room: ${activeRoomConfig.roomId} • $syncStatus\nEnd-to-end AES-256-GCM encrypted before leaving your device."
                         } else {
-                            "Save a default Firebase RTDB URL once to power Private 1-on-1 Rooms, Join Room, and Fun Group Rooms. Solo @AI always stays strictly local."
+                            "Friends can add you right away from + New Chat using your FunChat ID. Solo @AI always stays strictly local."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    OutlinedTextField(
-                        value = dbUrlDraft,
-                        onValueChange = { dbUrlDraft = it },
-                        label = { Text("Default Firebase RTDB URL") },
-                        placeholder = { Text("https://your-app-default-rtdb.firebaseio.com") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { onSaveDefaultFirebaseUrl(dbUrlDraft) }, modifier = Modifier.weight(1f)) {
-                            Text("Save URL")
-                        }
                         Button(onClick = onOpenConnectSheet, modifier = Modifier.weight(1f).testTag("open_connect_phones")) {
-                            Text(if (activeRoomConfig.enabled) "Manage Room" else "Quick Connect")
+                            Text(if (activeRoomConfig.enabled) "Manage Room" else "Advanced Room")
+                        }
+                        if (activeRoomConfig.enabled) {
+                            OutlinedButton(onClick = onDisconnectRoom, modifier = Modifier.weight(1f)) {
+                                Text("Disconnect")
+                            }
                         }
                     }
-                    if (activeRoomConfig.enabled) {
-                        OutlinedButton(onClick = onDisconnectRoom, modifier = Modifier.fillMaxWidth()) {
-                            Text("Disconnect Active Room (Keep Local)")
+
+                    // Collapsible Advanced Custom Firebase URL Override (pre-filled with default)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showAdvancedDb = !showAdvancedDb }
+                            .padding(vertical = 4.dp)
+                            .testTag("toggle_advanced_db_url")
+                    ) {
+                        Text(
+                            "Advanced: Custom Firebase URL override",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Icon(
+                            if (showAdvancedDb) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = "Toggle custom Firebase URL",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    AnimatedVisibility(visible = showAdvancedDb) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = dbUrlDraft,
+                                onValueChange = { dbUrlDraft = it },
+                                label = { Text("Firebase RTDB URL") },
+                                placeholder = { Text(AppConfig.DEFAULT_FIREBASE_RTDB_URL) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("advanced_db_url_input")
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = {
+                                        dbUrlDraft = AppConfig.DEFAULT_FIREBASE_RTDB_URL
+                                        onSaveDefaultFirebaseUrl(AppConfig.DEFAULT_FIREBASE_RTDB_URL)
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Reset Default")
+                                }
+                                Button(
+                                    onClick = { onSaveDefaultFirebaseUrl(dbUrlDraft) },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Save URL")
+                                }
+                            }
                         }
                     }
                 }

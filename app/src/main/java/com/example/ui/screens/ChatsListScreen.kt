@@ -16,13 +16,18 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -79,6 +84,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -115,6 +121,7 @@ fun ChatsListScreen(
     onCreatePrivateRoom: (String, String, String?, Int) -> ChatThread?,
     onCreateGroupRoom: (String, String, String?, Int) -> ChatThread?,
     onJoinRoom: (String, String, String, String, Boolean) -> Boolean,
+    onConnectByFriendId: (String, String, String?, Int) -> ChatThread? = { _, _, _, _ -> null },
     onUpdateAvatar: (String, String, Int, String?) -> Unit = { _, _, _, _ -> },
     onUpdateVibeNote: (String) -> Unit = {},
     onReactVibeNote: (VibeNoteEntry, String) -> Unit = { _, _ -> },
@@ -353,7 +360,8 @@ fun ChatsListScreen(
 
     if (showNewChatSheet) {
         NewChatRoomSheet(
-            defaultDbUrl = state.settings.roomConfig.databaseUrl,
+            myFunChatId = state.settings.myFunChatId,
+            onConnectByFriendId = onConnectByFriendId,
             onCreatePrivateRoom = onCreatePrivateRoom,
             onCreateGroupRoom = onCreateGroupRoom,
             onJoinRoom = onJoinRoom,
@@ -790,12 +798,13 @@ private fun SheetActionRow(
     }
 }
 
-private enum class NewChatMode { MENU, PRIVATE_ROOM, JOIN_ROOM, GROUP_ROOM }
+private enum class NewChatMode { CONNECT_FRIEND, GROUP_ROOM, JOIN_INVITE }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NewChatRoomSheet(
-    defaultDbUrl: String,
+    myFunChatId: String,
+    onConnectByFriendId: (String, String, String?, Int) -> ChatThread?,
     onCreatePrivateRoom: (String, String, String?, Int) -> ChatThread?,
     onCreateGroupRoom: (String, String, String?, Int) -> ChatThread?,
     onJoinRoom: (String, String, String, String, Boolean) -> Boolean,
@@ -803,24 +812,31 @@ fun NewChatRoomSheet(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val palette = LocalFunPalette.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var mode by remember { mutableStateOf(NewChatMode.MENU) }
+    var mode by remember { mutableStateOf(NewChatMode.CONNECT_FRIEND) }
     var nameInput by remember { mutableStateOf("") }
+    var friendIdInput by remember { mutableStateOf("") }
     var roomIdInput by remember { mutableStateOf("") }
     var passInput by remember { mutableStateOf("") }
-    var dbUrlInput by remember { mutableStateOf(defaultDbUrl) }
+    var joinDbUrlOverride by remember { mutableStateOf("") }
     var joinIsGroup by remember { mutableStateOf(false) }
     var pasteNotice by remember { mutableStateOf<String?>(null) }
     var pickedEmoji by remember { mutableStateOf("✨") }
     var pickedColorIdx by remember { mutableStateOf(1) }
     var createdThread by remember { mutableStateOf<ChatThread?>(null) }
+    var copiedMyId by remember { mutableStateOf(false) }
     var copiedInvite by remember { mutableStateOf(false) }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        contentWindowInsets = { WindowInsets(0) }
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
+                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
                 .padding(horizontal = 20.dp, vertical = 12.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -835,17 +851,13 @@ fun NewChatRoomSheet(
                 )
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("Room ID: ${t.roomConfig.roomId}", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
                         Text("Secret Passphrase: ${t.roomConfig.passphrase}", style = MaterialTheme.typography.titleSmall)
-                        if (t.roomConfig.databaseUrl.isNotBlank()) {
-                            Text("Sync: Enabled (AES-256-GCM)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                        } else {
-                            Text("Note: Add a Firebase RTDB URL in Settings to sync across phones.", style = MaterialTheme.typography.labelSmall)
-                        }
+                        Text("Live Sync: Ready (AES-256-GCM)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -860,180 +872,224 @@ fun NewChatRoomSheet(
                     ) {
                         Icon(if (copiedInvite) Icons.Rounded.Check else Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(if (copiedInvite) "Copied!" else "Copy Full Invite")
+                        Text(if (copiedInvite) "Copied!" else "Copy Invite")
                     }
                     Button(onClick = { onOpenChat(t.id) }, modifier = Modifier.weight(1f)) {
                         Text("Open Chat")
                     }
                 }
-            } else when (mode) {
-                NewChatMode.MENU -> {
-                    Text("+ New Chat / Join Room", style = MaterialTheme.typography.titleLarge)
-                    SheetOptionCard(
-                        icon = Icons.Rounded.PersonAdd,
-                        title = "New Private 1-on-1 Room",
-                        subtitle = "Auto-generate 12-char Room ID & secret passphrase",
-                        onClick = { mode = NewChatMode.PRIVATE_ROOM; nameInput = "" },
-                        testTag = "opt_new_private_room"
-                    )
-                    SheetOptionCard(
-                        icon = Icons.Rounded.VpnKey,
-                        title = "Join Friend's Room",
-                        subtitle = "Paste Room ID & shared passphrase to connect",
-                        onClick = { mode = NewChatMode.JOIN_ROOM; nameInput = ""; roomIdInput = ""; passInput = "" },
-                        testTag = "opt_join_room"
-                    )
-                    SheetOptionCard(
-                        icon = Icons.Rounded.GroupAdd,
-                        title = "New Fun Group Room",
-                        subtitle = "3+ friends sharing one encrypted room with sender labels",
-                        onClick = { mode = NewChatMode.GROUP_ROOM; nameInput = "" },
-                        testTag = "opt_new_group_room"
-                    )
-                }
-
-                NewChatMode.PRIVATE_ROOM -> {
-                    Text("🔒 New Private 1-on-1 Room", style = MaterialTheme.typography.titleLarge)
-                    CompactAvatarPickerRow(
-                        selectedEmoji = pickedEmoji,
-                        selectedColorIdx = pickedColorIdx,
-                        onSelectEmoji = { pickedEmoji = it },
-                        onSelectColor = { pickedColorIdx = it }
-                    )
-                    OutlinedTextField(
-                        value = nameInput,
-                        onValueChange = { nameInput = it },
-                        label = { Text("Friend's local name / nickname") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("private_room_name")
-                    )
-                    OutlinedTextField(
-                        value = dbUrlInput,
-                        onValueChange = { dbUrlInput = it },
-                        label = { Text("Firebase RTDB URL (optional now)") },
-                        placeholder = { Text("https://your-app-default-rtdb.firebaseio.com") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        OutlinedButton(onClick = { mode = NewChatMode.MENU }, modifier = Modifier.weight(1f)) { Text("Back") }
-                        Button(
-                            onClick = {
-                                val t = onCreatePrivateRoom(nameInput, dbUrlInput, pickedEmoji, pickedColorIdx)
-                                if (t != null) createdThread = t
-                            },
-                            enabled = nameInput.isNotBlank(),
-                            modifier = Modifier.weight(1f).testTag("create_private_room_btn")
-                        ) { Text("Create Room") }
-                    }
-                }
-
-                NewChatMode.GROUP_ROOM -> {
-                    Text("🎉 New Fun Group Room", style = MaterialTheme.typography.titleLarge)
-                    CompactAvatarPickerRow(
-                        selectedEmoji = pickedEmoji,
-                        selectedColorIdx = pickedColorIdx,
-                        onSelectEmoji = { pickedEmoji = it },
-                        onSelectColor = { pickedColorIdx = it }
-                    )
-                    OutlinedTextField(
-                        value = nameInput,
-                        onValueChange = { nameInput = it },
-                        label = { Text("Group Name") },
-                        placeholder = { Text("e.g. Chai Gang, Squad Goals") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("group_room_name")
-                    )
-                    OutlinedTextField(
-                        value = dbUrlInput,
-                        onValueChange = { dbUrlInput = it },
-                        label = { Text("Firebase RTDB URL (optional now)") },
-                        placeholder = { Text("https://your-app-default-rtdb.firebaseio.com") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        OutlinedButton(onClick = { mode = NewChatMode.MENU }, modifier = Modifier.weight(1f)) { Text("Back") }
-                        Button(
-                            onClick = {
-                                val t = onCreateGroupRoom(nameInput, dbUrlInput, pickedEmoji, pickedColorIdx)
-                                if (t != null) createdThread = t
-                            },
-                            enabled = nameInput.isNotBlank(),
-                            modifier = Modifier.weight(1f).testTag("create_group_room_btn")
-                        ) { Text("Create Group") }
-                    }
-                }
-
-                NewChatMode.JOIN_ROOM -> {
-                    Text("🔑 Join Friend's Room", style = MaterialTheme.typography.titleLarge)
-                    OutlinedButton(
-                        onClick = {
-                            val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            val text = cb.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
-                            val parsed = InviteCodec.parseInvite(text)
-                            if (parsed != null) {
-                                roomIdInput = parsed.roomId
-                                passInput = parsed.passphrase
-                                joinIsGroup = parsed.isGroup
-                                if (parsed.databaseUrl.isNotBlank()) dbUrlInput = parsed.databaseUrl
-                                pasteNotice = "Filled ${if (parsed.isGroup) "Group" else "1-on-1"} room ${parsed.roomId}!"
-                            } else {
-                                pasteNotice = "No FunChat invite found in clipboard."
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth().testTag("paste_invite_autofill_btn")
+            } else {
+                // Your FunChat ID Card (always visible at top with one-tap Copy)
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = palette.colorScheme.primaryContainer.copy(alpha = 0.9f),
+                    border = BorderStroke(1.dp, palette.colorScheme.primary.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Paste Invite & Auto-Fill")
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "YOUR FUNCHAT ID",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = palette.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                            )
+                            Text(
+                                text = myFunChatId.ifBlank { "FC-...." },
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontFamily = FontFamily.Monospace
+                                ),
+                                color = palette.colorScheme.onPrimaryContainer
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cb.setPrimaryClip(ClipData.newPlainText("FunChat ID", myFunChatId))
+                                copiedMyId = true
+                            },
+                            modifier = Modifier.testTag("sheet_copy_my_id_btn")
+                        ) {
+                            Icon(
+                                if (copiedMyId) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                contentDescription = "Copy FunChat ID",
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (copiedMyId) "Copied" else "Copy ID")
+                        }
                     }
-                    if (!pasteNotice.isNullOrBlank()) {
+                }
+
+                when (mode) {
+                    NewChatMode.CONNECT_FRIEND -> {
+                        Text("💬 Connect with a Friend", style = MaterialTheme.typography.titleLarge)
                         Text(
-                            text = pasteNotice!!,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
+                            "Enter your friend's FunChat ID. Both phones automatically join the same encrypted room!",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                    }
-                    OutlinedTextField(
-                        value = nameInput,
-                        onValueChange = { nameInput = it },
-                        label = { Text("Local Chat Name") },
-                        placeholder = { Text("e.g. Ali / Chai Squad") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = roomIdInput,
-                        onValueChange = { roomIdInput = it.trim() },
-                        label = { Text("Room ID (8–24 chars)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("join_room_id")
-                    )
-                    OutlinedTextField(
-                        value = passInput,
-                        onValueChange = { passInput = it },
-                        label = { Text("Shared Secret Passphrase") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("join_room_pass")
-                    )
-                    OutlinedTextField(
-                        value = dbUrlInput,
-                        onValueChange = { dbUrlInput = it },
-                        label = { Text("Firebase RTDB URL override (optional)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        OutlinedButton(onClick = { mode = NewChatMode.MENU }, modifier = Modifier.weight(1f)) { Text("Back") }
+                        CompactAvatarPickerRow(
+                            selectedEmoji = pickedEmoji,
+                            selectedColorIdx = pickedColorIdx,
+                            onSelectEmoji = { pickedEmoji = it },
+                            onSelectColor = { pickedColorIdx = it }
+                        )
+                        OutlinedTextField(
+                            value = nameInput,
+                            onValueChange = { nameInput = it },
+                            label = { Text("Friend's Name / Nickname") },
+                            placeholder = { Text("e.g. Ali, Sara, Bestie") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("private_room_name")
+                        )
+                        OutlinedTextField(
+                            value = friendIdInput,
+                            onValueChange = { friendIdInput = it.uppercase().take(12) },
+                            label = { Text("Friend's FunChat ID") },
+                            placeholder = { Text("FC-XXXX-XXXX") },
+                            singleLine = true,
+                            trailingIcon = {
+                                IconButton(
+                                    onClick = {
+                                        val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        val clip = cb.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                                        friendIdInput = clip.trim().uppercase().take(12)
+                                    }
+                                ) {
+                                    Icon(Icons.Rounded.ContentPaste, contentDescription = "Paste Friend ID")
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("friend_funchat_id_input")
+                        )
                         Button(
                             onClick = {
-                                val ok = onJoinRoom(nameInput, roomIdInput, passInput, dbUrlInput, joinIsGroup)
-                                if (ok) onDismiss()
+                                val t = onConnectByFriendId(nameInput, friendIdInput, pickedEmoji, pickedColorIdx)
+                                if (t != null) onDismiss()
                             },
-                            enabled = roomIdInput.length >= 8 && passInput.length >= 4,
-                            modifier = Modifier.weight(1f).testTag("join_room_submit_btn")
-                        ) { Text("Join Room") }
+                            enabled = nameInput.isNotBlank() && friendIdInput.isNotBlank(),
+                            modifier = Modifier.fillMaxWidth().testTag("connect_by_friend_id_btn")
+                        ) {
+                            Text("Connect & Start Chatting")
+                        }
+
+                        Spacer(Modifier.height(2.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = { mode = NewChatMode.GROUP_ROOM; nameInput = "" },
+                                modifier = Modifier.weight(1f).testTag("opt_new_group_room")
+                            ) {
+                                Icon(Icons.Rounded.GroupAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("Group Room")
+                            }
+                            OutlinedButton(
+                                onClick = { mode = NewChatMode.JOIN_INVITE; nameInput = ""; roomIdInput = ""; passInput = "" },
+                                modifier = Modifier.weight(1f).testTag("opt_join_room")
+                            ) {
+                                Icon(Icons.Rounded.VpnKey, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("Join Invite")
+                            }
+                        }
+                    }
+
+                    NewChatMode.GROUP_ROOM -> {
+                        Text("🎉 New Fun Group Room", style = MaterialTheme.typography.titleLarge)
+                        CompactAvatarPickerRow(
+                            selectedEmoji = pickedEmoji,
+                            selectedColorIdx = pickedColorIdx,
+                            onSelectEmoji = { pickedEmoji = it },
+                            onSelectColor = { pickedColorIdx = it }
+                        )
+                        OutlinedTextField(
+                            value = nameInput,
+                            onValueChange = { nameInput = it },
+                            label = { Text("Group Name") },
+                            placeholder = { Text("e.g. Chai Gang, Squad Goals") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("group_room_name")
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(onClick = { mode = NewChatMode.CONNECT_FRIEND }, modifier = Modifier.weight(1f)) { Text("Back") }
+                            Button(
+                                onClick = {
+                                    val t = onCreateGroupRoom(nameInput, "", pickedEmoji, pickedColorIdx)
+                                    if (t != null) createdThread = t
+                                },
+                                enabled = nameInput.isNotBlank(),
+                                modifier = Modifier.weight(1f).testTag("create_group_room_btn")
+                            ) { Text("Create Group") }
+                        }
+                    }
+
+                    NewChatMode.JOIN_INVITE -> {
+                        Text("🔑 Join by Invite / Code", style = MaterialTheme.typography.titleLarge)
+                        OutlinedButton(
+                            onClick = {
+                                val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                val text = cb.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+                                val parsed = InviteCodec.parseInvite(text)
+                                if (parsed != null) {
+                                    roomIdInput = parsed.roomId
+                                    passInput = parsed.passphrase
+                                    joinIsGroup = parsed.isGroup
+                                    joinDbUrlOverride = parsed.databaseUrl
+                                    pasteNotice = "Filled ${if (parsed.isGroup) "Group" else "1-on-1"} room ${parsed.roomId}!"
+                                } else {
+                                    pasteNotice = "No FunChat invite found in clipboard."
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("paste_invite_autofill_btn")
+                        ) {
+                            Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Paste Invite & Auto-Fill")
+                        }
+                        if (!pasteNotice.isNullOrBlank()) {
+                            Text(
+                                text = pasteNotice!!,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        OutlinedTextField(
+                            value = nameInput,
+                            onValueChange = { nameInput = it },
+                            label = { Text("Local Chat Name") },
+                            placeholder = { Text("e.g. Chai Squad") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = roomIdInput,
+                            onValueChange = { roomIdInput = it.trim() },
+                            label = { Text("Room ID (8–24 chars)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("join_room_id")
+                        )
+                        OutlinedTextField(
+                            value = passInput,
+                            onValueChange = { passInput = it },
+                            label = { Text("Shared Secret Passphrase") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("join_room_pass")
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(onClick = { mode = NewChatMode.CONNECT_FRIEND }, modifier = Modifier.weight(1f)) { Text("Back") }
+                            Button(
+                                onClick = {
+                                    val ok = onJoinRoom(nameInput, roomIdInput, passInput, joinDbUrlOverride, joinIsGroup)
+                                    if (ok) onDismiss()
+                                },
+                                enabled = roomIdInput.length >= 8 && passInput.length >= 4,
+                                modifier = Modifier.weight(1f).testTag("join_room_submit_btn")
+                            ) { Text("Join Room") }
+                        }
                     }
                 }
             }

@@ -1,5 +1,6 @@
 package com.example.network
 
+import com.example.AppConfig
 import com.example.model.ChatMessage
 import com.example.model.LiveRoomConfig
 import com.example.model.MessageJsonCodec
@@ -23,6 +24,8 @@ import javax.crypto.spec.SecretKeySpec
  * AES-256-GCM before transmission.
  */
 object FirebaseRestSync {
+    const val DEFAULT_DATABASE_URL: String = AppConfig.DEFAULT_FIREBASE_RTDB_URL
+
     private val client = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
@@ -37,8 +40,8 @@ object FirebaseRestSync {
     ".write": false,
     "rooms": {
       "${'$'}roomId": {
-        ".read": "${'$'}roomId.matches(/^[A-Za-z0-9]{12}$/)",
-        ".write": "${'$'}roomId.matches(/^[A-Za-z0-9]{12}$/)",
+        ".read": "${'$'}roomId.matches(/^[A-Za-z0-9]{8,24}$/)",
+        ".write": "${'$'}roomId.matches(/^[A-Za-z0-9]{8,24}$/)",
         "messages": {
           "${'$'}msgId": {
             ".validate": "newData.hasChildren(['iv', 'ct', 'ts']) && newData.child('ct').isString()"
@@ -161,30 +164,107 @@ object FirebaseRestSync {
         }
     }
 
+    suspend fun pushTyping(
+        config: LiveRoomConfig,
+        key: SecretKeySpec,
+        peerId: String,
+        isTyping: Boolean
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = sanitizeAndValidateBaseUrl(config.databaseUrl).getOrThrow()
+            require(isValidRoomId(config.roomId)) { "Invalid Room ID" }
+            val safePeer = peerId.replace(Regex("[^A-Za-z0-9_-]"), "").take(24).ifBlank { "peer" }
+            val payload = JSONObject().apply {
+                put("typing", isTyping)
+                put("ts", System.currentTimeMillis())
+            }.toString()
+            val enc = RoomCrypto.encrypt(payload, key)
+            val envelope = JSONObject().apply {
+                put("iv", enc.ivB64)
+                put("ct", enc.ctB64)
+                put("ts", System.currentTimeMillis())
+            }
+            val url = "$base/rooms/${config.roomId.trim()}/typing/$safePeer.json"
+            val req = Request.Builder()
+                .url(url)
+                .put(envelope.toString().toRequestBody(jsonType))
+                .build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) error("Typing HTTP ${res.code}")
+            }
+        }
+    }
+
+    suspend fun pushPresence(
+        config: LiveRoomConfig,
+        key: SecretKeySpec,
+        peerId: String,
+        mood: MoodStatus
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = sanitizeAndValidateBaseUrl(config.databaseUrl).getOrThrow()
+            require(isValidRoomId(config.roomId)) { "Invalid Room ID" }
+            val safePeer = peerId.replace(Regex("[^A-Za-z0-9_-]"), "").take(24).ifBlank { "peer" }
+            val enc = RoomCrypto.encrypt(mood.name, key)
+            val envelope = JSONObject().apply {
+                put("iv", enc.ivB64)
+                put("ct", enc.ctB64)
+                put("ts", System.currentTimeMillis())
+            }
+            val url = "$base/rooms/${config.roomId.trim()}/presence/$safePeer.json"
+            val req = Request.Builder()
+                .url(url)
+                .put(envelope.toString().toRequestBody(jsonType))
+                .build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) error("Presence HTTP ${res.code}")
+            }
+        }
+    }
+
     data class RemoteVibeNote(val peerId: String, val name: String, val note: String, val ts: Long)
 
     data class PullResult(
         val messages: List<ChatMessage>,
         val friendMood: MoodStatus?,
         val vibeNotes: List<RemoteVibeNote> = emptyList(),
-        val decryptFailures: Int
+        val decryptFailures: Int = 0,
+        val friendTyping: Boolean = false,
+        val notModified: Boolean = false,
+        val etag: String? = null
     )
 
     suspend fun pullRoom(
         config: LiveRoomConfig,
         key: SecretKeySpec,
-        myDeviceTag: String
+        myDeviceTag: String,
+        lastEtag: String? = null
     ): Result<PullResult> = withContext(Dispatchers.IO) {
         runCatching {
             val base = sanitizeAndValidateBaseUrl(config.databaseUrl).getOrThrow()
             require(isValidRoomId(config.roomId)) { "Invalid Room ID" }
             val url = "$base/rooms/${config.roomId.trim()}.json"
-            val req = Request.Builder().url(url).get().build()
-            client.newCall(req).execute().use { res ->
+            val reqBuilder = Request.Builder()
+                .url(url)
+                .header("X-Firebase-ETag", "true")
+                .get()
+            if (!lastEtag.isNullOrBlank()) {
+                reqBuilder.header("If-None-Match", lastEtag)
+            }
+            client.newCall(reqBuilder.build()).execute().use { res ->
+                if (res.code == 304) {
+                    return@use PullResult(
+                        messages = emptyList(),
+                        friendMood = null,
+                        notModified = true,
+                        etag = lastEtag
+                    )
+                }
                 if (!res.isSuccessful) error("Room HTTP ${res.code}")
+                val nextEtag = res.header("ETag")
                 val raw = res.body?.string() ?: "null"
                 if (raw == "null" || raw.isBlank()) {
-                    return@use PullResult(emptyList(), null, emptyList(), 0)
+                    return@use PullResult(emptyList(), null, emptyList(), 0, false, false, nextEtag)
                 }
                 val root = JSONObject(raw)
                 val messages = mutableListOf<ChatMessage>()
@@ -232,7 +312,8 @@ object FirebaseRestSync {
                     }
                 }
                 var peerMood: MoodStatus? = null
-                root.optJSONObject("moods")?.let { moodsObj ->
+                val moodNode = root.optJSONObject("presence") ?: root.optJSONObject("moods")
+                moodNode?.let { moodsObj ->
                     val keys = moodsObj.keys()
                     while (keys.hasNext()) {
                         val peer = keys.next()
@@ -241,6 +322,27 @@ object FirebaseRestSync {
                         val dec = RoomCrypto.decrypt(env.optString("iv"), env.optString("ct"), key)
                         if (dec.isSuccess) {
                             peerMood = runCatching { MoodStatus.valueOf(dec.getOrThrow()) }.getOrNull()
+                        }
+                    }
+                }
+                var peerTyping = false
+                val now = System.currentTimeMillis()
+                root.optJSONObject("typing")?.let { typingObj ->
+                    val keys = typingObj.keys()
+                    while (keys.hasNext()) {
+                        val peer = keys.next()
+                        if (peer == myDeviceTag) continue
+                        val env = typingObj.optJSONObject(peer) ?: continue
+                        val envTs = env.optLong("ts", 0L)
+                        if (now - envTs > 5_500L) continue
+                        val dec = RoomCrypto.decrypt(env.optString("iv"), env.optString("ct"), key)
+                        if (dec.isSuccess) {
+                            runCatching {
+                                val jo = JSONObject(dec.getOrThrow())
+                                if (jo.optBoolean("typing", false) && now - jo.optLong("ts", 0L) <= 5_500L) {
+                                    peerTyping = true
+                                }
+                            }
                         }
                     }
                 }
@@ -270,7 +372,15 @@ object FirebaseRestSync {
                         }
                     }
                 }
-                PullResult(messages.sortedBy { it.timestamp }, peerMood, remoteVibes, failures)
+                PullResult(
+                    messages = messages.sortedBy { it.timestamp },
+                    friendMood = peerMood,
+                    vibeNotes = remoteVibes,
+                    decryptFailures = failures,
+                    friendTyping = peerTyping,
+                    notModified = false,
+                    etag = nextEtag
+                )
             }
         }
     }
