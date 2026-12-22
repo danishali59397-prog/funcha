@@ -199,6 +199,7 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
     private var lastTypingPushMs: Long = 0L
     private var lastNudgeSentMs: Long = 0L
     private val seenNudgeIds = mutableSetOf<String>()
+    private val seenVibeIds = mutableSetOf<String>()
     private val roomKeys = mutableMapOf<String, SecretKeySpec>()
     private val roomEtags = mutableMapOf<String, String?>()
     private val envelopeFingerprintsByChat = mutableMapOf<String, Map<String, String>>()
@@ -223,10 +224,11 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                     deriveRoomKeyOrNull(chat.roomConfig)?.let { roomKeys[chat.id] = it }
                 }
             }
-            // Seed seen nudge IDs so opening app doesn't re-shake on old nudges
-            loaded.messagesByChat.values.flatten()
-                .filter { it.kind == MessageKind.NUDGE }
-                .forEach { seenNudgeIds.add(it.id) }
+            // Seed seen nudge/vibe IDs so opening app doesn't replay old animations
+            loaded.messagesByChat.values.flatten().forEach { msg ->
+                if (msg.kind == MessageKind.NUDGE) seenNudgeIds.add(msg.id)
+                if (msg.kind == MessageKind.VIBE_BOMB) seenVibeIds.add(msg.id)
+            }
             _uiState.update {
                 it.copy(
                     chats = loaded.chats,
@@ -875,7 +877,6 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                 recentContext = recentCtx,
                 modeHint = modeHint
             )
-            delay(220)
             val isLiveSharedRoom = _uiState.value.chats.firstOrNull { it.id == chatId }?.isLiveRoom == true
             val aiLabel = if (isLiveSharedRoom) "AI" else if (modeHint.isNotBlank()) "@AI ${modeHint.replaceFirstChar { it.uppercase() }}" else "@AI ${persona.label}"
             val aiMsg = ChatMessage(
@@ -1247,8 +1248,9 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
             kind = MessageKind.VIBE_BOMB,
             vibeType = vibe
         )
-        addAndPersist(chat.id, msg, xpGain = 12)
+        seenVibeIds.add(msg.id)
         triggerVibeOverlay(vibe)
+        addAndPersist(chat.id, msg, xpGain = 12)
     }
 
     fun triggerVibeOverlay(vibe: VibeType) {
@@ -1921,7 +1923,7 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                             friendTypingLastSeenMsByChat.remove(chat.id)
                         }
                         if (pulled.messages.isNotEmpty()) anyChanged = true
-                        // Detect incoming Nudge events
+                        // Detect incoming Nudge & Vibe Bomb events immediately
                         val newestNudge = pulled.messages.lastOrNull {
                             it.kind == MessageKind.NUDGE && it.sender == MessageSender.FRIEND && it.id !in seenNudgeIds
                         }
@@ -1933,6 +1935,13 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                                     nudgeBannerText = "${newestNudge.senderName} nudged you! 👋"
                                 )
                             }
+                        }
+                        val newestVibe = pulled.messages.lastOrNull {
+                            it.kind == MessageKind.VIBE_BOMB && it.sender == MessageSender.FRIEND && it.id !in seenVibeIds && it.vibeType != null
+                        }
+                        if (newestVibe?.vibeType != null) {
+                            seenVibeIds.add(newestVibe.id)
+                            triggerVibeOverlay(newestVibe.vibeType)
                         }
                         _uiState.update { state ->
                             val existingList = state.messagesByChat[chat.id].orEmpty()
@@ -1985,8 +1994,8 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 if (anyChanged) persistAll()
-                val baseInterval = if (_uiState.value.activeChat?.isLiveRoom == true) 1_000L else 2_800L
-                backoffMs = if (anyError) (backoffMs * 2).coerceAtMost(15_000L) else baseInterval
+                val baseInterval = if (_uiState.value.activeChat?.isLiveRoom == true) 700L else 2_500L
+                backoffMs = if (anyError) (backoffMs * 2).coerceAtMost(12_000L) else baseInterval
                 withTimeoutOrNull(backoffMs) { syncWakeSignal.receive() }
             }
         }
@@ -2023,11 +2032,9 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun addAndPersist(chatId: String, msg: ChatMessage, xpGain: Int = 0, isMessage: Boolean = false, isGame: Boolean = false) {
         val chat = _uiState.value.chats.firstOrNull { it.id == chatId }
-        val initialStatus = if (chat?.isLiveRoom == true && msg.sender == MessageSender.ME) {
-            DeliveryStatus.SENDING
-        } else {
-            DeliveryStatus.SENT
-        }
+        // Push BOTH user messages AND locally-triggered @AI replies to shared Live Rooms
+        val shouldPush = chat?.isLiveRoom == true && (msg.sender == MessageSender.ME || msg.sender == MessageSender.AI)
+        val initialStatus = if (shouldPush) DeliveryStatus.SENDING else DeliveryStatus.SENT
         val stampedMsg = msg.copy(deliveryStatus = initialStatus)
         // Instant optimistic insert on caller frame (never waits for AES-GCM or network)
         _uiState.update { state ->
@@ -2049,7 +2056,7 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
         persistAll()
-        if (initialStatus == DeliveryStatus.SENDING) {
+        if (shouldPush) {
             viewModelScope.launch(Dispatchers.IO + safeHandler) {
                 val ok = pushIfLive(chatId, stampedMsg)
                 val finalStatus = if (ok) DeliveryStatus.SENT else DeliveryStatus.QUEUED
@@ -2095,27 +2102,29 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
             showBanner("Message queued — check internet connection.")
             return false
         }
-        // Ping recipient's lightweight inbox so they auto-discover this chat even without adding us back
+        // Trigger immediate background poll right after sending a message/nudge/vibe
+        syncWakeSignal.trySend(Unit)
+        // Ping recipient's lightweight inbox asynchronously so send never waits for inbox write
         val targetFriendId = effectiveCfg.friendId
         val myId = _uiState.value.settings.myFunChatId
         if (targetFriendId.isNotBlank() && myId.isNotBlank()) {
             val myName = myDisplayNameFor(chat)
-            FirebaseRestSync.pushInboxPing(
-                databaseUrl = effectiveCfg.databaseUrl,
-                targetFriendId = targetFriendId,
-                ping = FirebaseRestSync.InboxPing(
-                    senderId = myId,
-                    senderName = myName,
-                    avatarEmoji = myName.firstOrNull()?.uppercase() ?: "💬",
-                    avatarColorIndex = chat.avatarColorIndex,
-                    roomId = effectiveCfg.roomId,
-                    ts = msg.timestamp,
-                    previewText = "New encrypted message"
+            viewModelScope.launch(Dispatchers.IO + safeHandler) {
+                FirebaseRestSync.pushInboxPing(
+                    databaseUrl = effectiveCfg.databaseUrl,
+                    targetFriendId = targetFriendId,
+                    ping = FirebaseRestSync.InboxPing(
+                        senderId = myId,
+                        senderName = myName,
+                        avatarEmoji = myName.firstOrNull()?.uppercase() ?: "💬",
+                        avatarColorIndex = chat.avatarColorIndex,
+                        roomId = effectiveCfg.roomId,
+                        ts = msg.timestamp,
+                        previewText = "New encrypted message"
+                    )
                 )
-            )
+            }
         }
-        // Trigger immediate background poll right after sending a message
-        syncWakeSignal.trySend(Unit)
         return true
     }
 

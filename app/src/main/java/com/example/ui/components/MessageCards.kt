@@ -177,13 +177,16 @@ fun ChatMessageRow(
         isAi -> palette.onAiBubble
         else -> palette.onFriendBubble
     }
-    val shape = bubbleShapeFor(bubbleStyle, isMe)
+    val shape = remember(bubbleStyle, isMe) { bubbleShapeFor(bubbleStyle, isMe) }
+    val timeLabel = remember(message.timestamp) { formatClock(message.timestamp) }
 
-    val borderStroke = when (bubbleStyle) {
-        BubbleStyle.COMIC_POP -> BorderStroke(2.dp, if (palette.id.isDark) Color.White.copy(alpha = 0.85f) else Color(0xFF1F1624))
-        BubbleStyle.NEON_GLASS -> BorderStroke(1.2.dp, palette.accentGlow.copy(alpha = 0.65f))
-        BubbleStyle.FLORAL_CORNER -> BorderStroke(1.dp, palette.sparkColor.copy(alpha = 0.45f))
-        else -> if (isAi) BorderStroke(1.dp, palette.sparkColor.copy(alpha = 0.55f)) else null
+    val borderStroke = remember(bubbleStyle, isAi, palette.id, palette.accentGlow, palette.sparkColor) {
+        when (bubbleStyle) {
+            BubbleStyle.COMIC_POP -> BorderStroke(2.dp, if (palette.id.isDark) Color.White.copy(alpha = 0.85f) else Color(0xFF1F1624))
+            BubbleStyle.NEON_GLASS -> BorderStroke(1.2.dp, palette.accentGlow.copy(alpha = 0.65f))
+            BubbleStyle.FLORAL_CORNER -> BorderStroke(1.dp, palette.sparkColor.copy(alpha = 0.45f))
+            else -> if (isAi) BorderStroke(1.dp, palette.sparkColor.copy(alpha = 0.55f)) else null
+        }
     }
 
     // SLAM spring entrance animation
@@ -642,7 +645,7 @@ fun ChatMessageRow(
                             )
                         }
                         Text(
-                            text = formatClock(message.timestamp),
+                            text = timeLabel,
                             style = MaterialTheme.typography.labelSmall,
                             color = fgColor.copy(alpha = 0.68f)
                         )
@@ -1356,7 +1359,10 @@ private fun LivePollCardContent(
     }
 }
 
+private val clockFormat = ThreadLocal.withInitial {
+    SimpleDateFormat("h:mm a", Locale.getDefault())
+}
+
 private fun formatClock(ts: Long): String {
-    val fmt = SimpleDateFormat("h:mm a", Locale.getDefault())
-    return fmt.format(Date(ts))
+    return clockFormat.get()?.format(Date(ts)) ?: ""
 }

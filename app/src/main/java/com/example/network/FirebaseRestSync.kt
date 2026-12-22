@@ -89,7 +89,7 @@ object FirebaseRestSync {
             val isAiMsg = message.sender == MessageSender.AI || message.kind == MessageKind.AI_REPLY
             val jsonObj = MessageJsonCodec.encodeMessage(message).apply {
                 if (isAiMsg) {
-                    put("senderId", "ai_assistant")
+                    put("senderId", "funchat_ai")
                     put("senderName", "AI")
                     put("isAi", true)
                 } else if (senderTag.isNotBlank()) {
@@ -320,8 +320,10 @@ object FirebaseRestSync {
                         if (dec.isSuccess) {
                             val decJson = JSONObject(dec.getOrThrow())
                             val peerTag = decJson.optString("_peer", "")
+                            val senderIdField = decJson.optString("senderId", "")
                             val isAiPayload = decJson.optBoolean("isAi", false) ||
-                                decJson.optString("senderId", "") == "ai_assistant"
+                                senderIdField == "funchat_ai" ||
+                                senderIdField == "ai_assistant"
                             val decoded = MessageJsonCodec.decodeMessage(decJson)
                             if (decoded != null) {
                                 val normalized = if (isAiPayload || decoded.sender == MessageSender.AI || decoded.kind == MessageKind.AI_REPLY) {
