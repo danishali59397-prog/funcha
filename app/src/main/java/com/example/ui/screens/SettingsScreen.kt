@@ -77,7 +77,6 @@ import com.example.network.UpdateCheckResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import com.example.model.AiPersona
 import com.example.model.AiProvider
 import com.example.model.AppSettings
 import com.example.model.AutoClearOption
@@ -101,7 +100,6 @@ fun SettingsScreen(
     onSaveGeminiModelId: (String) -> Unit = {},
     onSaveGroqKey: (String) -> Unit = {},
     onSaveGroqModelId: (String) -> Unit = {},
-    onSelectPersona: (AiPersona) -> Unit,
     onSoundEnabledChanged: (Boolean) -> Unit,
     onAutoClearChanged: (AutoClearOption) -> Unit,
     onSetPin: (String) -> Unit,
@@ -221,7 +219,8 @@ fun SettingsScreen(
         item {
             Surface(
                 shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 border = BorderStroke(1.dp, palette.accentGlow.copy(alpha = 0.45f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -309,7 +308,8 @@ fun SettingsScreen(
         item {
             Surface(
                 shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 val isGemini = settings.aiProvider == AiProvider.GEMINI
@@ -343,16 +343,6 @@ fun SettingsScreen(
                         )
                     }
 
-                    Text("Default Vibe", style = MaterialTheme.typography.labelLarge)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        AiPersona.entries.forEach { p ->
-                            FilterChip(
-                                selected = p == settings.defaultPersona,
-                                onClick = { onSelectPersona(p) },
-                                label = { Text("${p.emoji} ${p.label}") }
-                            )
-                        }
-                    }
 
                     if (!isGemini) {
                         OutlinedTextField(
@@ -472,7 +462,8 @@ fun SettingsScreen(
         item {
             Surface(
                 shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -537,7 +528,8 @@ fun SettingsScreen(
         item {
             Surface(
                 shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 border = BorderStroke(1.dp, palette.colorScheme.primary.copy(alpha = 0.35f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -628,7 +620,8 @@ fun SettingsScreen(
         item {
             Surface(
                 shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(

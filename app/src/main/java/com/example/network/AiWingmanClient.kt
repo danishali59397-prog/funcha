@@ -35,13 +35,16 @@ object AiWingmanClient {
     fun errorMessageFor(provider: AiProvider): String =
         if (provider == AiProvider.GEMINI) MISSING_OR_FAILED_GEMINI_MESSAGE else MISSING_OR_FAILED_MESSAGE
 
-    private const val META_AI_SYSTEM_PROMPT =
-        "You are @AI, a super smart, friendly, and witty conversational companion inside FunChat, behaving just like Instagram's Meta AI. " +
-            "Talk naturally like a close, clever best friend in Roman Urdu (or match the user's exact language/script). " +
-            "Understand humor, sarcasm, mood, and context—especially when replying to quoted friend messages. " +
-            "Joke around playfully when appropriate, give wise and honest answers when asked seriously, and keep replies crisp, fun, and natural (1–3 short sentences unless the user asks for more). " +
-            "Never sound robotic, preachy, or essay-like. Use emojis naturally and sparingly. " +
+    private fun buildMetaAiSystemPrompt(userName: String, friendName: String): String {
+        val cleanUser = userName.trim().ifBlank { "You" }
+        val cleanFriend = friendName.trim().ifBlank { "Friend" }
+        return "You are @AI, a smart, friendly, and witty assistant sitting in a chat between $cleanUser and $cleanFriend, just like Instagram's Meta AI. " +
+            "Read the conversation history carefully so you always know who said what. " +
+            "When $cleanUser quotes $cleanFriend's message and asks you about it (e.g., 'ya ayse q bol rahi hai?', 'ye sahi bol raha hai?'), remember they are asking about $cleanFriend's message—NEVER confuse yourself with $cleanFriend. " +
+            "Respond warmly, playfully, and with common sense in natural Roman Urdu (matching the user's language). " +
+            "Keep replies short (1–2 natural sentences), friendly, and relevant to the actual conversation. " +
             "Output ONLY your final plain-text reply: never include <think> tags, reasoning notes, meta-commentary, or markdown formatting like **bold**, headings, or backticks."
+    }
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -67,7 +70,7 @@ object AiWingmanClient {
 
     suspend fun generateReply(
         prompt: String,
-        persona: AiPersona,
+        persona: AiPersona = AiPersona.ALL_TYPE,
         apiKey: String,
         offlineOnly: Boolean = false,
         modelId: String = DEFAULT_GROQ_MODEL_ID,
@@ -76,12 +79,17 @@ object AiWingmanClient {
         modeHint: String = "",
         provider: AiProvider = AiProvider.GROQ,
         quotedContext: String = "",
-        quotedSenderName: String = ""
+        quotedSenderName: String = "",
+        quotedIsAi: Boolean = false,
+        userName: String = "You",
+        friendName: String = "Friend"
     ): AiResponse = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         val cleanPrompt = prompt.trim().take(800)
         val cleanQuoted = quotedContext.trim().take(500)
-        val cleanSender = quotedSenderName.trim().ifBlank { "Friend" }
+        val cleanUser = userName.trim().ifBlank { "You" }
+        val cleanFriend = friendName.trim().ifBlank { "Friend" }
+        val cleanSender = quotedSenderName.trim().ifBlank { if (quotedIsAi) "@AI" else cleanFriend }
         val errorMsg = errorMessageFor(provider)
         if (cleanKey.isEmpty()) {
             return@withContext AiResponse(
@@ -91,12 +99,15 @@ object AiWingmanClient {
             )
         }
         val userQuestion = cleanPrompt.ifEmpty { "Hey @AI, jump into the chat!" }
-        val composedPrompt = if (cleanQuoted.isNotBlank()) {
-            "The user is replying to this message from $cleanSender: \"$cleanQuoted\". The user asks: \"$userQuestion\"."
-        } else {
-            userQuestion
+        val composedPrompt = when {
+            cleanQuoted.isNotBlank() && !quotedIsAi ->
+                "CONTEXT: $cleanUser is replying to a message written by $cleanSender (NOT by @AI). Quoted message: \"$cleanQuoted\". Now $cleanUser is asking YOU (@AI): \"$userQuestion\"."
+            cleanQuoted.isNotBlank() && quotedIsAi ->
+                "CONTEXT: $cleanUser is replying to a message written by @AI. Quoted message: \"$cleanQuoted\". Now $cleanUser is asking YOU (@AI): \"$userQuestion\"."
+            else ->
+                "$cleanUser: $userQuestion"
         }
-        val sysPrompt = buildSystemPrompt(persona, modeHint)
+        val sysPrompt = buildMetaAiSystemPrompt(cleanUser, cleanFriend)
         val res = callProvider(
             provider = provider,
             systemPrompt = sysPrompt,
@@ -229,23 +240,8 @@ object AiWingmanClient {
         }
     }
 
-    private fun buildSystemPrompt(persona: AiPersona, modeHint: String): String {
-        val extra = when (modeHint.lowercase()) {
-            "answer" -> "Give a direct, accurate, crisp answer."
-            "roast" -> "Focus on a witty, playful roast—never cruel or hateful."
-            "hype" -> "Focus on fun, energizing hype and compliments."
-            "urdu" -> "Reply primarily in natural Roman Urdu or Urdu script matching the prompt."
-            "meme" -> "Write a hilarious short meme caption (TOP / BOTTOM) or punchy meme line."
-            else -> when (persona) {
-                AiPersona.ALL_TYPE -> "Stay crisp, witty, and natural in Roman Urdu (or the user's exact language/script), understanding humor, sarcasm, and quoted friend messages."
-                AiPersona.ROASTER -> "Lean playfully witty and cheeky when joking."
-                AiPersona.SHAYAR -> "When poetry fits, drop a sharp 2-line shayari; otherwise answer naturally."
-                AiPersona.COACH -> "Lean warm, supportive, and sharp."
-                AiPersona.GHOSTWRITER -> "Focus on crisp, natural reply options."
-            }
-        }
-        return "$META_AI_SYSTEM_PROMPT $extra"
-    }
+    private fun buildSystemPrompt(persona: AiPersona, modeHint: String): String =
+        buildMetaAiSystemPrompt(userName = "You", friendName = "Friend")
 
     private fun buildConversationMessages(
         systemPrompt: String,
@@ -260,9 +256,10 @@ object AiWingmanClient {
         })
         if (contextMessages.isNotEmpty()) {
             contextMessages.takeLast(15).forEach { msg ->
+                val speaker = if (msg.isAi) "@AI" else msg.senderName.ifBlank { "Friend" }
                 arr.put(JSONObject().apply {
                     put("role", if (msg.isAi) "assistant" else "user")
-                    put("content", if (msg.isAi) msg.text.take(300) else "${msg.senderName}: ${msg.text.take(240)}")
+                    put("content", "$speaker: ${msg.text.take(260)}")
                 })
             }
         } else if (legacyContext.isNotEmpty()) {
@@ -346,7 +343,8 @@ object AiWingmanClient {
             if (contextMessages.isNotEmpty()) {
                 contextMessages.takeLast(15).forEach { msg ->
                     val role = if (msg.isAi) "model" else "user"
-                    val line = if (msg.isAi) msg.text.take(300) else "${msg.senderName}: ${msg.text.take(240)}"
+                    val speaker = if (msg.isAi) "@AI" else msg.senderName.ifBlank { "Friend" }
+                    val line = "$speaker: ${msg.text.take(260)}"
                     contents.put(JSONObject().apply {
                         put("role", role)
                         put("parts", JSONArray().put(JSONObject().put("text", line)))

@@ -96,7 +96,7 @@ data class FunChatUiState(
     val replyTargetByChat: Map<String, ChatMessage?> = emptyMap(),
     val activeVibe: VibeType? = null,
     val vibeTriggerKey: Int = 0,
-    val nudgeTriggerKey: Int = 0,
+    val pendingNudgeEventId: String? = null,
     val nudgeBannerText: String? = null,
     val reactionBurstEmoji: String? = null,
     val reactionBurstKey: Int = 0,
@@ -202,6 +202,7 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
     private var appInForeground: Boolean = true
     private var lastTypingPushMs: Long = 0L
     private var lastNudgeSentMs: Long = 0L
+    private var lastHandledNudgeId: String? = null
     private val seenNudgeIds = mutableSetOf<String>()
     private val seenVibeIds = mutableSetOf<String>()
     private val roomKeys = mutableMapOf<String, SecretKeySpec>()
@@ -321,7 +322,14 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
 
     fun closeActiveChat() {
         clearMyTyping(_uiState.value.activeChatId)
-        _uiState.update { it.copy(activeChatId = null, selectedEffect = MessageEffect.NORMAL) }
+        _uiState.update {
+            it.copy(
+                activeChatId = null,
+                selectedEffect = MessageEffect.NORMAL,
+                pendingNudgeEventId = null,
+                nudgeBannerText = null
+            )
+        }
     }
 
     fun connectByFriendId(
@@ -716,6 +724,16 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
     fun clearVibeOverlay() = _uiState.update { it.copy(activeVibe = null) }
     fun clearNudgeBanner() = _uiState.update { it.copy(nudgeBannerText = null) }
 
+    fun consumeNudgeEvent(eventId: String) {
+        if (eventId.isBlank()) return
+        lastHandledNudgeId = eventId
+        seenNudgeIds.add(eventId)
+        FunChatStore.markNudgeTriggered(getApplication(), eventId)
+        _uiState.update { state ->
+            if (state.pendingNudgeEventId == eventId) state.copy(pendingNudgeEventId = null) else state
+        }
+    }
+
     fun clearMyTyping(chatId: String? = _uiState.value.activeChatId) {
         typingIdleJob?.cancel()
         typingIdleJob = null
@@ -773,27 +791,29 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
 
         // Trigger Groq/Gemini @AI for: (a) Solo @AI chat, (b) explicit @AI mention (including quoting a friend!), or (c) reply/quote to an AI message
         if (shouldTriggerAi) {
-            val (modeHint, cleanPrompt) = parseAiModeAndPrompt(text)
+            val cleanPrompt = stripAiMention(text)
+            val myUserName = myDisplayNameFor(chat).ifBlank { "You" }
+            val friendDisplayName = if (chat.type == ChatType.SOLO_AI) "Friend" else chat.name.ifBlank { "Friend" }
             val quotedText = replyTarget?.text.orEmpty()
             val quotedId = replyTarget?.id
+            val quotedIsAi = replyTarget?.sender == MessageSender.AI
             val quotedSender = when {
                 replyTarget == null -> ""
-                replyTarget.sender == MessageSender.AI -> "@AI"
-                replyTarget.sender == MessageSender.ME -> replyTarget.senderName.ifBlank { "You" }
-                else -> replyTarget.senderName.ifBlank { "Friend" }
+                quotedIsAi -> "@AI"
+                replyTarget.sender == MessageSender.ME -> myUserName
+                else -> replyTarget.senderName.ifBlank { friendDisplayName }
             }
-            val quotedIsAi = replyTarget?.sender == MessageSender.AI
             appendUserMessage(chat.id, text, effect, unlockAtMs)
             _uiState.update { it.copy(selectedEffect = MessageEffect.NORMAL, replyTargetByChat = it.replyTargetByChat - chat.id) }
             summonAiInChat(
                 chatId = chat.id,
                 prompt = cleanPrompt,
-                persona = _uiState.value.settings.defaultPersona,
-                modeHint = modeHint,
                 quotedMessage = quotedText,
                 quotedMessageId = quotedId,
                 quotedSenderName = quotedSender,
-                quotedIsAi = quotedIsAi
+                quotedIsAi = quotedIsAi,
+                userName = myUserName,
+                friendName = friendDisplayName
             )
             return
         }
@@ -821,16 +841,11 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
     private fun containsExplicitAiMention(text: String): Boolean =
         AI_MENTION_REGEX.containsMatchIn(text)
 
-    private fun parseAiModeAndPrompt(raw: String): Pair<String, String> {
-        val afterAi = raw.replaceFirst(AI_MENTION_REGEX, " ")
+    private fun stripAiMention(raw: String): String {
+        val cleaned = raw.replaceFirst(AI_MENTION_REGEX, " ")
             .replace(Regex("\\s+"), " ")
             .trim()
-        val firstWord = afterAi.substringBefore(' ').lowercase()
-        val rest = afterAi.substringAfter(' ', "").trim()
-        return when (firstWord) {
-            "answer", "roast", "hype", "urdu", "meme" -> firstWord to rest.ifBlank { afterAi }
-            else -> "" to afterAi.ifBlank { _uiState.value.settings.defaultPersona.hint }
-        }
+        return cleaned.ifBlank { raw.trim() }
     }
 
     private fun computeCapsuleUnlockMs(minutes: Int): Long {
@@ -868,8 +883,7 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         _uiState.update { it.copy(boredomAlertChatIds = it.boredomAlertChatIds - chatId) }
         summonAiInChat(
             chatId = chatId,
-            prompt = "Drop one short, super fun icebreaker question for this chat based on our recent vibe.",
-            persona = AiPersona.COACH
+            prompt = "Drop one short, super fun icebreaker question for this chat based on our recent vibe."
         )
     }
 
@@ -880,6 +894,9 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         quotedSenderName: String = "",
         quotedIsAi: Boolean = false
     ): List<AiWingmanClient.ContextMessage> {
+        val chat = _uiState.value.chats.firstOrNull { it.id == chatId }
+        val fallbackFriend = if (chat == null || chat.type == ChatType.SOLO_AI) "Friend" else chat.name.ifBlank { "Friend" }
+        val myName = chat?.let { myDisplayNameFor(it) }?.ifBlank { "You" } ?: "You"
         val recent = _uiState.value.messagesByChat[chatId].orEmpty()
             .filter {
                 it.sender != MessageSender.SYSTEM &&
@@ -896,7 +913,7 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         val prepended = if (quotedMessageText.isNotBlank() && !hasQuotedInTail) {
             listOf(
                 AiWingmanClient.ContextMessage(
-                    senderName = quotedSenderName.ifBlank { if (quotedIsAi) "@AI" else "Friend" },
+                    senderName = quotedSenderName.ifBlank { if (quotedIsAi) "@AI" else fallbackFriend },
                     text = quotedMessageText,
                     isAi = quotedIsAi
                 )
@@ -905,59 +922,65 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
             emptyList()
         }
         return prepended + tail.map {
+            val isAiMsg = it.sender == MessageSender.AI
+            val label = when {
+                isAiMsg -> "@AI"
+                it.sender == MessageSender.ME -> myName
+                else -> it.senderName.ifBlank { fallbackFriend }
+            }
             AiWingmanClient.ContextMessage(
-                senderName = it.senderName.ifBlank { if (it.sender == MessageSender.ME) "You" else "Friend" },
+                senderName = label,
                 text = it.text,
-                isAi = it.sender == MessageSender.AI
+                isAi = isAiMsg
             )
         }
     }
 
-    fun summonAi(prompt: String, persona: AiPersona) {
+    fun summonAi(prompt: String) {
         val chatId = _uiState.value.activeChatId ?: FunChatStore.SOLO_AI_CHAT_ID
-        summonAiInChat(chatId, prompt, persona)
+        summonAiInChat(chatId, prompt)
     }
 
     private fun summonAiInChat(
         chatId: String,
         prompt: String,
-        persona: AiPersona,
-        modeHint: String = "",
         quotedMessage: String = "",
         quotedMessageId: String? = null,
         quotedSenderName: String = "",
-        quotedIsAi: Boolean = false
+        quotedIsAi: Boolean = false,
+        userName: String = "You",
+        friendName: String = "Friend"
     ) {
         val settings = _uiState.value.settings
-        val ctxMessages = buildAiContextMessages(chatId, quotedMessageId, quotedMessage, quotedSenderName, quotedIsAi)
-        _uiState.update {
-            it.copy(
-                typingChatIds = it.typingChatIds + chatId,
-                settings = it.settings.copy(defaultPersona = persona)
-            )
+        val chat = _uiState.value.chats.firstOrNull { it.id == chatId }
+        val resolvedUser = userName.ifBlank { chat?.let { myDisplayNameFor(it) } ?: "You" }
+        val resolvedFriend = friendName.ifBlank {
+            if (chat == null || chat.type == ChatType.SOLO_AI) "Friend" else chat.name.ifBlank { "Friend" }
         }
+        val ctxMessages = buildAiContextMessages(chatId, quotedMessageId, quotedMessage, quotedSenderName, quotedIsAi)
+        _uiState.update { it.copy(typingChatIds = it.typingChatIds + chatId) }
         viewModelScope.launch(safeHandler) {
-            store.saveSettings(_uiState.value.settings)
             val result = AiWingmanClient.generateReply(
                 prompt = prompt,
-                persona = persona,
                 apiKey = settings.activeAiApiKey,
                 modelId = settings.activeAiModelId,
                 contextMessages = ctxMessages,
-                modeHint = modeHint,
                 provider = settings.aiProvider,
                 quotedContext = quotedMessage,
-                quotedSenderName = quotedSenderName
+                quotedSenderName = quotedSenderName,
+                quotedIsAi = quotedIsAi,
+                userName = resolvedUser,
+                friendName = resolvedFriend
             )
-            val isLiveSharedRoom = _uiState.value.chats.firstOrNull { it.id == chatId }?.isLiveRoom == true
-            val aiLabel = if (isLiveSharedRoom) "AI" else if (modeHint.isNotBlank()) "@AI ${modeHint.replaceFirstChar { it.uppercase() }}" else "@AI"
+            val isLiveSharedRoom = chat?.isLiveRoom == true
+            val aiLabel = if (isLiveSharedRoom) "AI" else "@AI"
             val aiMsg = ChatMessage(
                 id = newId(),
                 sender = if (result.isError) MessageSender.SYSTEM else MessageSender.AI,
                 senderName = aiLabel,
                 text = result.text,
                 kind = if (result.isError) MessageKind.TEXT else MessageKind.AI_REPLY,
-                aiPersona = persona,
+                aiPersona = null,
                 sentToLiveAi = result.sentToLiveApi
             )
             _uiState.update { it.copy(typingChatIds = it.typingChatIds - chatId) }
@@ -1677,9 +1700,10 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
             kind = MessageKind.NUDGE
         )
         seenNudgeIds.add(msg.id)
+        lastHandledNudgeId = null
         FunChatStore.markNudgeTriggered(getApplication(), msg.id)
         addAndPersist(chat.id, msg, xpGain = 6)
-        _uiState.update { it.copy(nudgeTriggerKey = it.nudgeTriggerKey + 1, nudgeBannerText = "You nudged ${chat.name}! 👋") }
+        _uiState.update { it.copy(pendingNudgeEventId = msg.id, nudgeBannerText = "You nudged ${chat.name}! 👋") }
     }
 
     fun selectChatPet(pet: ChatPetType) {
@@ -2022,14 +2046,17 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                         if (pulled.messages.isNotEmpty() || pulled.statusUpdates.isNotEmpty()) anyChanged = true
                         // Detect incoming Nudge & Vibe Bomb events immediately (persisted once per nudge ID)
                         val newestNudge = pulled.messages.lastOrNull {
-                            it.kind == MessageKind.NUDGE && it.sender == MessageSender.FRIEND && it.id !in seenNudgeIds
+                            it.kind == MessageKind.NUDGE &&
+                                it.sender == MessageSender.FRIEND &&
+                                it.id !in seenNudgeIds &&
+                                it.id != lastHandledNudgeId
                         }
                         if (newestNudge != null) {
                             seenNudgeIds.add(newestNudge.id)
                             FunChatStore.markNudgeTriggered(getApplication(), newestNudge.id)
                             _uiState.update {
                                 it.copy(
-                                    nudgeTriggerKey = it.nudgeTriggerKey + 1,
+                                    pendingNudgeEventId = newestNudge.id,
                                     nudgeBannerText = "${newestNudge.senderName} nudged you! 👋"
                                 )
                             }

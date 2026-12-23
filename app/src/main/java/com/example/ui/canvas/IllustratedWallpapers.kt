@@ -67,19 +67,19 @@ private fun scrimAlphaFor(wallpaperId: WallpaperId, isDarkTheme: Boolean): Float
     if (!isDarkTheme && wallpaperId == WallpaperId.THEME_DEFAULT) return 0f
     return when (wallpaperId) {
         WallpaperId.OBSIDIAN_MINIMAL,
-        WallpaperId.SOFT_STARLIGHT_BLACK -> 0.18f
+        WallpaperId.SOFT_STARLIGHT_BLACK -> 0.22f
         WallpaperId.AURORA_MIST,
         WallpaperId.MIDNIGHT_VELVET,
         WallpaperId.DEEP_OCEAN_GLOW,
-        WallpaperId.SMOKED_GLASS_GRADIENT -> 0.30f
+        WallpaperId.SMOKED_GLASS_GRADIENT -> 0.34f
         WallpaperId.MIDNIGHT_DOODLE,
         WallpaperId.CYBER_GLASS,
-        WallpaperId.MINIMALIST_NEON_GRID -> 0.34f
-        WallpaperId.THEME_DEFAULT -> 0.24f
+        WallpaperId.MINIMALIST_NEON_GRID -> 0.38f
+        WallpaperId.THEME_DEFAULT -> 0.28f
         WallpaperId.MOONLIT_MOUNTAIN,
         WallpaperId.FLORAL_BOTANICAL,
         WallpaperId.RAINY_NEON,
-        WallpaperId.COZY_CAFE -> 0.44f
+        WallpaperId.COZY_CAFE -> 0.48f
     }
 }
 

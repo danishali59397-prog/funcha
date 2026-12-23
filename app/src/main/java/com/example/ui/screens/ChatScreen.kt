@@ -148,14 +148,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 
-private val smartMentionOptions = listOf(
-    "@AI",
-    "@AI Answer",
-    "@AI Roast",
-    "@AI Hype",
-    "@AI Urdu",
-    "@AI Meme"
-)
+private val smartMentionOptions = listOf("@AI")
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -204,6 +197,29 @@ fun ChatScreen(
     val reversedMessages = remember(messages) { messages.asReversed() }
     var visibleLimit by remember(chat.id) { mutableIntStateOf(60) }
     val visibleMessages = remember(reversedMessages, visibleLimit) { reversedMessages.take(visibleLimit) }
+    var highlightedMessageId by remember(chat.id) { mutableStateOf<String?>(null) }
+    var highlightTrigger by remember(chat.id) { mutableIntStateOf(0) }
+
+    fun scrollToAndHighlightMessage(targetId: String?) {
+        if (targetId.isNullOrBlank()) return
+        val idx = reversedMessages.indexOfFirst { it.id == targetId }
+        if (idx < 0) return
+        val needsExpand = idx >= visibleLimit
+        if (needsExpand) visibleLimit = idx + 20
+        coroutineScope.launch {
+            if (needsExpand) delay(60L)
+            listState.animateScrollToItem(idx)
+            highlightedMessageId = targetId
+            highlightTrigger += 1
+        }
+    }
+
+    LaunchedEffect(highlightTrigger) {
+        if (highlightTrigger == 0) return@LaunchedEffect
+        delay(1100L)
+        highlightedMessageId = null
+    }
+
     val pinnedBannerMsg = remember(messages, dismissedPinnedId) {
         messages.lastOrNull { it.isPinned && it.id != dismissedPinnedId }
     }
@@ -319,8 +335,10 @@ fun ChatScreen(
         }
     }
 
-    LaunchedEffect(state.nudgeTriggerKey) {
-        if (state.nudgeTriggerKey == 0) return@LaunchedEffect
+    LaunchedEffect(state.pendingNudgeEventId) {
+        val eventId = state.pendingNudgeEventId ?: return@LaunchedEffect
+        // Consume immediately so exiting/re-entering chat or recomposing never shakes twice
+        viewModel.consumeNudgeEvent(eventId)
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
         runCatching {
             val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -357,9 +375,10 @@ fun ChatScreen(
     ) {
         // Fixed, compact top chat header (never shifts or jumps when keyboard opens)
         Surface(
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-            tonalElevation = 3.dp,
-            border = BorderStroke(0.5.dp, palette.borderColor.copy(alpha = 0.45f)),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            tonalElevation = 4.dp,
+            border = BorderStroke(0.6.dp, palette.borderColor.copy(alpha = 0.6f)),
             modifier = Modifier
                 .fillMaxWidth()
                 .height(64.dp)
@@ -382,7 +401,8 @@ fun ChatScreen(
                         ) {
                             Icon(
                                 Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = "Back to Chats"
+                                contentDescription = "Back to Chats",
+                                tint = MaterialTheme.colorScheme.onSurface
                             )
                         }
                         Box(
@@ -423,6 +443,7 @@ fun ChatScreen(
                                 Text(
                                     text = chat.name,
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = false)
@@ -444,7 +465,7 @@ fun ChatScreen(
                                     Icon(
                                         Icons.Rounded.Lock,
                                         contentDescription = "Encrypted room",
-                                        tint = if (state.isActiveSyncOnline) palette.accentGlow else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        tint = if (state.isActiveSyncOnline) palette.sparkColor else MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(12.dp)
                                     )
                                 }
@@ -453,7 +474,7 @@ fun ChatScreen(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = when {
                                         isSoloAi -> palette.sparkColor
-                                        isEncrypted && state.isActiveSyncOnline -> palette.accentGlow
+                                        isEncrypted && state.isActiveSyncOnline -> palette.sparkColor
                                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                                     },
                                     maxLines = 1,
@@ -466,7 +487,8 @@ fun ChatScreen(
                     // Live Mood Pill
                     Surface(
                         shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier
                             .clickable { showMood = true }
                             .testTag("mood_pill")
@@ -487,17 +509,12 @@ fun ChatScreen(
         AnimatedVisibility(visible = pinnedBannerMsg != null) {
             pinnedBannerMsg?.let { pinned ->
                 Surface(
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.92f),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.96f),
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                     border = BorderStroke(0.5.dp, palette.borderColor.copy(alpha = 0.5f)),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable {
-                            val idx = reversedMessages.indexOfFirst { it.id == pinned.id }
-                            if (idx >= 0) {
-                                if (idx >= visibleLimit) visibleLimit = idx + 20
-                                coroutineScope.launch { listState.animateScrollToItem(idx) }
-                            }
-                        }
+                        .clickable { scrollToAndHighlightMessage(pinned.id) }
                         .testTag("pinned_message_banner")
                 ) {
                     Row(
@@ -514,6 +531,7 @@ fun ChatScreen(
                         Text(
                             text = "${pinned.senderName}: ${pinned.text}",
                             style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
@@ -522,6 +540,7 @@ fun ChatScreen(
                             Icon(
                                 Icons.Rounded.Close,
                                 contentDescription = "Dismiss pinned banner",
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
@@ -629,6 +648,8 @@ fun ChatScreen(
                         playingVoiceProgress = state.playingVoiceProgress,
                         voiceSpeedMultiplier = state.voiceSpeedMultiplier,
                         showSenderName = isGroup,
+                        isHighlighted = msg.id == highlightedMessageId,
+                        onQuotedMessageTap = { targetId -> scrollToAndHighlightMessage(targetId) },
                         onReact = { emoji -> viewModel.toggleReaction(msg.id, emoji) },
                         onReply = { viewModel.setReplyTarget(msg) },
                         onTogglePin = { viewModel.togglePin(msg.id) },
@@ -746,7 +767,8 @@ fun ChatScreen(
         AnimatedVisibility(visible = state.activeReplyTarget != null) {
             state.activeReplyTarget?.let { target ->
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.9f),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.96f),
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -755,10 +777,20 @@ fun ChatScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Replying to ${target.senderName}", style = MaterialTheme.typography.labelSmall, color = palette.colorScheme.primary)
-                            Text(target.text, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                target.text,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                         IconButton(onClick = { viewModel.setReplyTarget(null) }) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Cancel reply")
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = "Cancel reply",
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
                         }
                     }
                 }
@@ -767,9 +799,10 @@ fun ChatScreen(
 
         // Quick Action Strip + Composer
         Surface(
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
+            contentColor = MaterialTheme.colorScheme.onSurface,
             tonalElevation = 6.dp,
-            border = BorderStroke(0.5.dp, palette.borderColor.copy(alpha = 0.45f)),
+            border = BorderStroke(0.6.dp, palette.borderColor.copy(alpha = 0.55f)),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
@@ -1043,7 +1076,7 @@ fun ChatScreen(
                             placeholder = {
                                 val hint = when {
                                     state.selectedEffect != MessageEffect.NORMAL -> "${state.selectedEffect.emoji} ${state.selectedEffect.label} message..."
-                                    isSoloAi -> "Ask ${state.settings.defaultPersona.label}..."
+                                    isSoloAi -> "Ask @AI anything..."
                                     else -> "Message or @AI..."
                                 }
                                 Text(hint, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1052,8 +1085,13 @@ fun ChatScreen(
                             maxLines = 3,
                             shape = RoundedCornerShape(24.dp),
                             colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                                unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+                                focusedPlaceholderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unfocusedPlaceholderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                cursorColor = palette.colorScheme.primary,
                                 focusedBorderColor = palette.colorScheme.primary,
-                                unfocusedBorderColor = palette.borderColor.copy(alpha = 0.6f)
+                                unfocusedBorderColor = palette.borderColor.copy(alpha = 0.65f)
                             ),
                             modifier = Modifier
                                 .weight(1f)
@@ -1180,12 +1218,10 @@ fun ChatScreen(
     }
     if (showAiSheet) {
         AiWingmanSheet(
-            currentPersona = state.settings.defaultPersona,
             ghostwriterTarget = state.ghostwriterTarget,
             ghostwriterOptions = state.ghostwriterOptions,
             ghostwriterLoading = state.ghostwriterLoading,
             ghostwriterLiveBadge = state.ghostwriterLiveBadge,
-            onSelectPersona = viewModel::setDefaultPersona,
             onAskAi = viewModel::summonAi,
             onPickGhostwriterReply = { reply ->
                 setComposerAtEnd(reply)

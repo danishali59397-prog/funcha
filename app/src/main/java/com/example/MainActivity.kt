@@ -2,6 +2,7 @@ package com.example
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -153,6 +154,23 @@ fun FunChatRoot(
         }
     }
 
+    val isDarkTheme = state.settings.themeId.isDark
+    val activity = androidx.activity.compose.LocalActivity.current as? ComponentActivity
+    LaunchedEffect(isDarkTheme) {
+        activity?.enableEdgeToEdge(
+            statusBarStyle = if (isDarkTheme) {
+                SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+            } else {
+                SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+            },
+            navigationBarStyle = if (isDarkTheme) {
+                SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+            } else {
+                SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+            }
+        )
+    }
+
     FunChatTheme(
         themeId = state.settings.themeId,
         bubbleStyle = state.settings.bubbleStyle
@@ -206,6 +224,7 @@ fun FunChatRoot(
 
                         Scaffold(
                             containerColor = Color.Transparent,
+                            contentColor = MaterialTheme.colorScheme.onBackground,
                             contentWindowInsets = if (insideChat) {
                                 WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
                             } else {
@@ -224,7 +243,8 @@ fun FunChatRoot(
                             bottomBar = {
                                 if (!isWide && !insideChat) {
                                     NavigationBar(
-                                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)
+                                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                                        contentColor = MaterialTheme.colorScheme.onSurface
                                     ) {
                                         FunTab.entries.forEach { tab ->
                                             NavigationBarItem(
@@ -333,7 +353,6 @@ fun FunChatRoot(
                                                 onSaveGeminiModelId = vm::setGeminiModelId,
                                                 onSaveGroqKey = vm::setGroqApiKey,
                                                 onSaveGroqModelId = vm::setGroqModelId,
-                                                onSelectPersona = vm::setDefaultPersona,
                                                 onSoundEnabledChanged = vm::setSoundEnabled,
                                                 onAutoClearChanged = vm::setAutoClear,
                                                 onSetPin = vm::setPin,

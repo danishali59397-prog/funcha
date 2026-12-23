@@ -53,11 +53,11 @@ fun funPaletteFor(themeId: FunThemeId): FunChatPalette = when (themeId) {
             onTertiary = Color(0xFF022116),
             background = Color(0xFF000000),
             onBackground = Color(0xFFFFFFFF),
-            surface = Color(0xFF111111),
+            surface = Color(0xFF0D0D12),
             onSurface = Color(0xFFFFFFFF),
-            surfaceVariant = Color(0xFF161616),
-            onSurfaceVariant = Color(0xFFB4B4C2),
-            outline = Color(0xFF322548)
+            surfaceVariant = Color(0xFF171720),
+            onSurfaceVariant = Color(0xFFC9C9D8),
+            outline = Color(0xFF392B52)
         ),
         bgTop = Color(0xFF000000),
         bgBottom = Color(0xFF000000),
@@ -65,13 +65,13 @@ fun funPaletteFor(themeId: FunThemeId): FunChatPalette = when (themeId) {
         orbB = Color(0x2410B981),
         myBubble = Color(0xFF6D28D9),
         onMyBubble = Color(0xFFFFFFFF),
-        friendBubble = Color(0xFF161616),
-        onFriendBubble = Color(0xFFF5F5FA),
+        friendBubble = Color(0xFF16161D),
+        onFriendBubble = Color(0xFFF7F7FC),
         aiBubble = Color(0xFF0A2620),
         onAiBubble = Color(0xFFE6FFF7),
-        accentGlow = Color(0xFFA855F7),
-        sparkColor = Color(0xFF10B981),
-        borderColor = Color(0xFF3B2A5A)
+        accentGlow = Color(0xFFB779FF),
+        sparkColor = Color(0xFF34D399),
+        borderColor = Color(0xFF3E2D5E)
     )
 
     FunThemeId.MIDNIGHT_AURORA -> FunChatPalette(

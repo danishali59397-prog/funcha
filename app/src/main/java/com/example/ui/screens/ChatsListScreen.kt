@@ -163,9 +163,10 @@ fun ChatsListScreen(
         Column(modifier = Modifier.fillMaxSize()) {
             // Top Bar: Brand + Quick Memory Wall & Settings icons
             Surface(
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
-                tonalElevation = 2.dp,
-                border = BorderStroke(0.5.dp, palette.borderColor.copy(alpha = 0.4f)),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                tonalElevation = 3.dp,
+                border = BorderStroke(0.6.dp, palette.borderColor.copy(alpha = 0.55f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -199,7 +200,8 @@ fun ChatsListScreen(
                             Column {
                                 Text(
                                     "FunChat",
-                                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold)
+                                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
                                     "Isolated • Encrypted • Zero Tracking",
@@ -244,7 +246,11 @@ fun ChatsListScreen(
                                 onClick = onOpenSettings,
                                 modifier = Modifier.testTag("home_settings_button")
                             ) {
-                                Icon(Icons.Rounded.Settings, contentDescription = "Settings")
+                                Icon(
+                                    Icons.Rounded.Settings,
+                                    contentDescription = "Settings",
+                                    tint = MaterialTheme.colorScheme.onSurface
+                                )
                             }
                         }
                     }
@@ -533,10 +539,11 @@ private fun ChatRowCard(
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = if (isSoloAi) {
-            palette.aiBubble.copy(alpha = 0.88f)
+            palette.aiBubble.copy(alpha = 0.94f)
         } else {
-            MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
+            MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)
         },
+        contentColor = if (isSoloAi) palette.onAiBubble else MaterialTheme.colorScheme.onSurface,
         border = BorderStroke(
             width = if (isSoloAi) 1.2.dp else 0.6.dp,
             color = if (isSoloAi) palette.sparkColor.copy(alpha = 0.6f) else palette.borderColor.copy(alpha = 0.4f)

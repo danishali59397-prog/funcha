@@ -135,6 +135,8 @@ fun ChatMessageRow(
     playingVoiceProgress: Float = 0f,
     voiceSpeedMultiplier: Float = 1.0f,
     showSenderName: Boolean = false,
+    isHighlighted: Boolean = false,
+    onQuotedMessageTap: (String) -> Unit = {},
     onReact: (String) -> Unit,
     onReply: () -> Unit,
     onTogglePin: () -> Unit,
@@ -213,6 +215,20 @@ fun ChatMessageRow(
         bubbleBorderFor(palette, bubbleStyle, isMe = isMe, isAi = isAi)
     }
     val shadowElev = if (bubbleStyle == BubbleStyle.SOFT_ROUNDED_SHADOW) 7.dp else 0.dp
+
+    // Soft 1-second highlight glow pulse when jumped to from a quoted reply
+    val highlightGlow = remember(message.id) { Animatable(0f) }
+    LaunchedEffect(isHighlighted) {
+        if (isHighlighted) {
+            highlightGlow.snapTo(1f)
+            highlightGlow.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = 1050)
+            )
+        } else {
+            highlightGlow.snapTo(0f)
+        }
+    }
 
     // SLAM spring entrance animation
     val slamScale = remember(message.id) { Animatable(if (message.effect == MessageEffect.SLAM) 0.5f else 1f) }
@@ -392,10 +408,18 @@ fun ChatMessageRow(
                 ) {}
             }
 
+            val effectiveBorder = if (highlightGlow.value > 0.02f) {
+                BorderStroke(
+                    width = (1.5f + highlightGlow.value * 1.6f).dp,
+                    color = palette.sparkColor.copy(alpha = (0.35f + highlightGlow.value * 0.65f).coerceIn(0f, 1f))
+                )
+            } else {
+                borderStroke
+            }
             Surface(
                 shape = shape,
                 color = Color.Transparent,
-                border = borderStroke,
+                border = effectiveBorder,
                 tonalElevation = if (isMe) 2.dp else 1.dp,
                 shadowElevation = shadowElev,
                 modifier = Modifier
@@ -406,6 +430,12 @@ fun ChatMessageRow(
                     }
                     .clip(shape)
                     .background(brush = bubbleBrush, shape = shape)
+                    .drawWithContent {
+                        drawContent()
+                        if (highlightGlow.value > 0.01f) {
+                            drawRect(palette.sparkColor.copy(alpha = highlightGlow.value * 0.28f))
+                        }
+                    }
                     .then(
                         if (bubbleStyle == BubbleStyle.STITCHED_RIBBON) {
                             Modifier.drawWithContent {
@@ -444,12 +474,22 @@ fun ChatMessageRow(
                         } else {
                             palette.colorScheme.primary
                         }
+                        val canJump = !message.replyToId.isNullOrBlank()
                         Surface(
                             shape = RoundedCornerShape(10.dp),
-                            color = Color.Black.copy(alpha = if (palette.id.isDark) 0.28f else 0.08f),
+                            color = Color.Black.copy(alpha = if (palette.id.isDark) 0.34f else 0.09f),
+                            contentColor = fgColor,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(bottom = 7.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .then(
+                                    if (canJump) {
+                                        Modifier
+                                            .clickable { onQuotedMessageTap(message.replyToId!!) }
+                                            .testTag("quoted_preview_${message.id}")
+                                    } else Modifier
+                                )
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
@@ -874,7 +914,8 @@ fun ChatMessageRow(
                 message.reactions.forEach { (emoji, count) ->
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                        contentColor = MaterialTheme.colorScheme.onSurface,
                         border = BorderStroke(1.dp, palette.borderColor.copy(alpha = 0.6f)),
                         modifier = Modifier
                             .clickable { onReact(emoji) }
@@ -895,7 +936,8 @@ fun ChatMessageRow(
         AnimatedVisibility(visible = showActionBar) {
             Surface(
                 shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 tonalElevation = 6.dp,
                 border = BorderStroke(1.dp, palette.borderColor.copy(alpha = 0.55f)),
                 modifier = Modifier.padding(top = 4.dp)
@@ -972,8 +1014,9 @@ private fun SystemBannerChip(text: String, modifier: Modifier = Modifier) {
     ) {
         Surface(
             shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
-            border = BorderStroke(1.dp, LocalFunPalette.current.borderColor.copy(alpha = 0.4f))
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            border = BorderStroke(1.dp, LocalFunPalette.current.borderColor.copy(alpha = 0.45f))
         ) {
             Text(
                 text = text,

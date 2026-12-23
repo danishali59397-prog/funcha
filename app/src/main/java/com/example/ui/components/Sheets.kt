@@ -269,13 +269,11 @@ fun SoundboardDrawerSheet(
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AiWingmanSheet(
-    currentPersona: AiPersona,
     ghostwriterTarget: String?,
     ghostwriterOptions: List<GhostwriterOption>,
     ghostwriterLoading: Boolean,
     ghostwriterLiveBadge: Boolean,
-    onSelectPersona: (AiPersona) -> Unit,
-    onAskAi: (String, AiPersona) -> Unit,
+    onAskAi: (String) -> Unit,
     onPickGhostwriterReply: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -299,13 +297,14 @@ fun AiWingmanSheet(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = palette.sparkColor)
-                Text("@AI Wingman & Sidekick", style = MaterialTheme.typography.titleLarge)
+                Text("@AI Assistant", style = MaterialTheme.typography.titleLarge)
             }
 
             if (!ghostwriterTarget.isNullOrBlank()) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = palette.aiBubble,
+                    contentColor = palette.onAiBubble,
                     border = BorderStroke(1.dp, palette.sparkColor.copy(alpha = 0.45f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -319,7 +318,7 @@ fun AiWingmanSheet(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                "✍️ Reply Ghostwriter",
+                                "✍️ Reply Ideas",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = palette.onAiBubble
                             )
@@ -344,6 +343,7 @@ fun AiWingmanSheet(
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
                                     color = Color.Black.copy(alpha = 0.2f),
+                                    contentColor = palette.onAiBubble,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clickable { onPickGhostwriterReply(opt.text); onDismiss() }
@@ -359,41 +359,35 @@ fun AiWingmanSheet(
                 }
             }
 
-            Text("Pick Persona", style = MaterialTheme.typography.labelLarge)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                AiPersona.entries.forEach { p ->
-                    FilterChip(
-                        selected = p == currentPersona,
-                        onClick = { onSelectPersona(p) },
-                        label = { Text("${p.emoji} ${p.label}") },
-                        modifier = Modifier.testTag("persona_chip_${p.name.lowercase()}")
-                    )
-                }
-            }
+            Text(
+                "Friendly, context-aware replies in Roman Urdu or English — knows who said what in your chat.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
 
             OutlinedTextField(
                 value = prompt,
                 onValueChange = { prompt = it },
-                label = { Text("Ask ${currentPersona.label} (only this text is sent)") },
-                placeholder = { Text("e.g. roast my late replies or write chai shayari") },
+                label = { Text("Ask @AI anything") },
+                placeholder = { Text("e.g. roast my late replies or explain this message") },
                 modifier = Modifier.fillMaxWidth().testTag("ai_prompt_input")
             )
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 OutlinedButton(
-                    onClick = { onAskAi("surprise me with ${currentPersona.hint}", currentPersona); onDismiss() },
+                    onClick = { onAskAi("Hey @AI, drop a fun line or question for this chat!"); onDismiss() },
                     modifier = Modifier.weight(1f)
                 ) {
                     Text("Surprise Me")
                 }
                 Button(
                     onClick = {
-                        onAskAi(prompt.ifBlank { currentPersona.hint }, currentPersona)
+                        onAskAi(prompt.ifBlank { "Hey @AI, jump into the chat!" })
                         onDismiss()
                     },
                     modifier = Modifier.weight(1f).testTag("ai_send_button")
                 ) {
-                    Text("Summon @AI")
+                    Text("Ask @AI")
                 }
             }
             Spacer(Modifier.height(10.dp))
