@@ -342,6 +342,10 @@ data class ChatMessage(
     val senderId: String = "",
     val text: String,
     val timestamp: Long = System.currentTimeMillis(),
+    val serverTimestamp: Long = 0L,
+    val firebaseKey: String = "",
+    val clientSeq: Long = 0L,
+    val timestampPending: Boolean = false,
     val kind: MessageKind = MessageKind.TEXT,
     val effect: MessageEffect = MessageEffect.NORMAL,
     val replyToId: String? = null,
@@ -376,8 +380,41 @@ data class ChatMessage(
     val viewOnceBurned: Boolean = false,
     val unlockAtMs: Long = 0L,
     val decryptError: Boolean = false,
-    val deliveryStatus: DeliveryStatus = DeliveryStatus.SENT
-)
+    val deliveryStatus: DeliveryStatus = DeliveryStatus.SENT,
+    val sendFailed: Boolean = false
+) {
+    val effectiveTimestamp: Long
+        get() = if (serverTimestamp > 0L) serverTimestamp else timestamp
+}
+
+@Immutable
+sealed interface ChatListEntry {
+    val key: String
+    val contentType: String
+
+    @Immutable
+    data class DateHeader(
+        override val key: String,
+        val label: String
+    ) : ChatListEntry {
+        override val contentType: String get() = "dateHeader"
+    }
+
+    @Immutable
+    data class MessageEntry(
+        val message: ChatMessage,
+        override val key: String,
+        val isFromMe: Boolean,
+        val isAi: Boolean,
+        val isFirstInGroup: Boolean,
+        val isLastInGroup: Boolean,
+        val bubbleType: String,
+        val formattedTime: String,
+        val showDateGap: Boolean = false
+    ) : ChatListEntry {
+        override val contentType: String get() = bubbleType
+    }
+}
 
 @Immutable
 data class UserStats(
@@ -461,6 +498,12 @@ enum class AiProvider(val label: String) {
     GROQ("Groq")
 }
 
+enum class ScrollSmoothnessMode(val label: String, val subtitle: String) {
+    AUTO("Auto (Recommended)", "Adapts to display refresh"),
+    POWER_SAVER_60("Power Saver 60Hz", "Smoother battery life"),
+    HIGH_REFRESH_120("High Refresh 120Hz", "Ultra-fluid scrolling")
+}
+
 @Immutable
 data class AppSettings(
     val themeId: FunThemeId = FunThemeId.MIDNIGHT_AURORA,
@@ -474,6 +517,7 @@ data class AppSettings(
     val groqApiKey: String = "",
     val groqModelId: String = "qwen/qwen3.8-27b",
     val autoClear: AutoClearOption = AutoClearOption.OFF,
+    val scrollSmoothness: ScrollSmoothnessMode = ScrollSmoothnessMode.AUTO,
     val pinEnabled: Boolean = false,
     val pinHash: String = "",
     val pinSalt: String = "",
@@ -550,6 +594,9 @@ object MessageJsonCodec {
         if (msg.senderId.isNotBlank()) put("senderId", msg.senderId)
         put("text", msg.text)
         put("timestamp", msg.timestamp)
+        if (msg.serverTimestamp > 0L) put("serverTs", msg.serverTimestamp)
+        if (msg.firebaseKey.isNotBlank()) put("fbKey", msg.firebaseKey)
+        if (msg.clientSeq > 0L) put("seq", msg.clientSeq)
         put("kind", msg.kind.name)
         put("effect", msg.effect.name)
         msg.replyToId?.let { put("replyToId", it) }
@@ -865,6 +912,9 @@ object MessageJsonCodec {
             senderId = obj.optString("senderId", ""),
             text = if (voBurned) "🔥 Secret vanished" else obj.optString("text", ""),
             timestamp = obj.optLong("timestamp", System.currentTimeMillis()),
+            serverTimestamp = obj.optLong("serverTs", 0L),
+            firebaseKey = obj.optString("fbKey", ""),
+            clientSeq = obj.optLong("seq", 0L),
             kind = runCatching { MessageKind.valueOf(obj.optString("kind", "TEXT")) }.getOrDefault(MessageKind.TEXT),
             effect = runCatching { MessageEffect.valueOf(obj.optString("effect", "NORMAL")) }.getOrDefault(MessageEffect.NORMAL),
             replyToId = obj.optString("replyToId", "").takeIf { it.isNotBlank() },

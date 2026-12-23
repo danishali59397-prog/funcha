@@ -7,9 +7,15 @@
     public static ** valueOf(java.lang.String);
 }
 
-# Preserve sync DTOs & crypto envelopes
+# Preserve sync DTOs, data layer & crypto envelopes
 -keep class com.example.network.** { *; }
 -keep class com.example.security.** { *; }
+-keep class com.example.data.** { *; }
+-keep class com.example.ui.FunChatUiState { *; }
+
+# Keep coroutines & JCE crypto safely under aggressive R8 optimization
+-keep class kotlinx.coroutines.** { *; }
+-keep class javax.crypto.** { *; }
 
 # Keep org.json safely
 -keep class org.json.** { *; }

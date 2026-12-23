@@ -22,6 +22,49 @@ object RoomCrypto {
     private const val PBKDF2_ITERATIONS = 100_000
     private val secureRandom = SecureRandom()
 
+    private const val PUSH_CHARS = "-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz"
+    private var lastPushTime = 0L
+    private val lastRandChars = IntArray(12)
+    private val pushLock = Any()
+
+    /**
+     * Generates a 20-character lexicographically sortable Firebase Push ID
+     * equivalent to FirebaseDatabase push().key, strictly monotonic per device.
+     */
+    fun generateFirebasePushKey(nowMs: Long = System.currentTimeMillis()): String = synchronized(pushLock) {
+        var now = nowMs
+        val duplicateTime = (now == lastPushTime)
+        lastPushTime = now
+
+        val timeStampChars = CharArray(8)
+        for (i in 7 downTo 0) {
+            timeStampChars[i] = PUSH_CHARS[(now % 64L).toInt()]
+            now /= 64L
+        }
+
+        if (!duplicateTime) {
+            for (i in 0 until 12) {
+                lastRandChars[i] = secureRandom.nextInt(64)
+            }
+        } else {
+            var i = 11
+            while (i >= 0 && lastRandChars[i] == 63) {
+                lastRandChars[i] = 0
+                i--
+            }
+            if (i >= 0) {
+                lastRandChars[i]++
+            }
+        }
+
+        buildString(20) {
+            append(timeStampChars)
+            for (i in 0 until 12) {
+                append(PUSH_CHARS[lastRandChars[i]])
+            }
+        }
+    }
+
     fun generateRoomId(length: Int = 12): String {
         val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789abcdefghjkmnpqrstuvwxyz"
         return buildString(length) {

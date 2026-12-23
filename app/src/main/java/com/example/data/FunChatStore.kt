@@ -19,6 +19,7 @@ import com.example.model.FunThemeId
 import com.example.model.LiveRoomConfig
 import com.example.model.MessageJsonCodec
 import com.example.model.MoodStatus
+import com.example.model.ScrollSmoothnessMode
 import com.example.AppConfig
 import com.example.model.UserStats
 import com.example.security.RoomCrypto
@@ -39,9 +40,69 @@ class FunChatStore(private val context: Context) {
         const val DEMO_ZOYA_CHAT_ID = "chat_demo_zoya"
         private const val LOCK_PREFS_NAME = "funchat_lock_sync"
         private const val KEY_LOCK_ENABLED = "app_lock_enabled"
+        private const val IDENTITY_PREFS_NAME = "funchat_identity_sync"
+        private const val KEY_STABLE_USER_ID = "stable_user_id"
+        private const val KEY_STABLE_DISPLAY_NAME = "stable_display_name"
         private const val NUDGE_PREFS_NAME = "funchat_nudge_prefs"
         private const val KEY_LAST_NUDGE_ID = "last_triggered_nudge_id"
         private const val KEY_SEEN_NUDGE_IDS = "seen_nudge_ids"
+
+        /**
+         * Synchronously reads the single persisted FunChat user ID before frame 0 so
+         * message bubble alignment never collapses to one side on cold launch.
+         */
+        fun getStableUserIdSync(context: Context): String = runCatching {
+            val raw = context.getSharedPreferences(IDENTITY_PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_STABLE_USER_ID, "")
+                .orEmpty()
+            RoomCrypto.normalizeFunChatId(raw) ?: ""
+        }.getOrDefault("")
+
+        fun getOrCreateStableUserIdSync(context: Context): String {
+            val existing = getStableUserIdSync(context)
+            if (existing.isNotBlank()) return existing
+            val created = RoomCrypto.generateFunChatId()
+            setMyIdentitySync(context, created, null)
+            return created
+        }
+
+        fun getMyDisplayNameSync(context: Context): String = runCatching {
+            context.getSharedPreferences(IDENTITY_PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_STABLE_DISPLAY_NAME, "")
+                .orEmpty()
+                .trim()
+                .takeUnless { it.equals("You", ignoreCase = true) }
+                .orEmpty()
+        }.getOrDefault("")
+
+        fun setMyIdentitySync(context: Context, userId: String?, displayName: String?) {
+            runCatching {
+                val prefs = context.getSharedPreferences(IDENTITY_PREFS_NAME, Context.MODE_PRIVATE)
+                val editor = prefs.edit()
+                val normId = userId?.let { RoomCrypto.normalizeFunChatId(it) }
+                if (!normId.isNullOrBlank()) {
+                    editor.putString(KEY_STABLE_USER_ID, normId)
+                }
+                if (displayName != null) {
+                    val clean = displayName.trim().takeUnless { it.equals("You", ignoreCase = true) }.orEmpty()
+                    if (clean.isNotBlank()) {
+                        editor.putString(KEY_STABLE_DISPLAY_NAME, clean)
+                    } else if (displayName.isEmpty()) {
+                        editor.remove(KEY_STABLE_DISPLAY_NAME)
+                    }
+                }
+                editor.commit()
+            }
+        }
+
+        fun clearIdentitySync(context: Context) {
+            runCatching {
+                context.getSharedPreferences(IDENTITY_PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .clear()
+                    .commit()
+            }
+        }
 
         fun loadSeenNudgeIds(context: Context): Set<String> = runCatching {
             val prefs = context.getSharedPreferences(NUDGE_PREFS_NAME, Context.MODE_PRIVATE)
@@ -95,6 +156,7 @@ class FunChatStore(private val context: Context) {
         val GROQ_API_KEY = stringPreferencesKey("groq_api_key")
         val GROQ_MODEL_ID = stringPreferencesKey("groq_model_id")
         val AUTO_CLEAR = stringPreferencesKey("auto_clear")
+        val SCROLL_SMOOTHNESS = stringPreferencesKey("scroll_smoothness")
         val PIN_ENABLED = booleanPreferencesKey("pin_enabled")
         val PIN_HASH = stringPreferencesKey("pin_hash")
         val PIN_SALT = stringPreferencesKey("pin_salt")
@@ -122,8 +184,13 @@ class FunChatStore(private val context: Context) {
 
     suspend fun load(): LoadedSnapshot {
         val prefs = context.funChatDataStore.data.first()
+        val syncFunChatId = getStableUserIdSync(context).takeIf { it.isNotBlank() }
         val existingFunChatId = prefs[Keys.MY_FUNCHAT_ID]?.let { RoomCrypto.normalizeFunChatId(it) }
-        val resolvedFunChatId = existingFunChatId ?: RoomCrypto.generateFunChatId()
+        // Never overwrite an already-persisted ID with a newly generated random one
+        val resolvedFunChatId = existingFunChatId ?: syncFunChatId ?: RoomCrypto.generateFunChatId()
+        val resolvedDisplayName = prefs[Keys.DISPLAY_NAME]?.trim()
+            ?.takeUnless { it.isBlank() || it.equals("You", ignoreCase = true) }
+            ?: getMyDisplayNameSync(context)
         val resolvedDbUrl = prefs[Keys.ROOM_DB_URL]?.takeIf { it.isNotBlank() }
             ?: AppConfig.DEFAULT_FIREBASE_RTDB_URL
 
@@ -139,6 +206,7 @@ class FunChatStore(private val context: Context) {
             groqApiKey = prefs[Keys.GROQ_API_KEY] ?: "",
             groqModelId = prefs[Keys.GROQ_MODEL_ID]?.takeIf { it.isNotBlank() } ?: "qwen/qwen3.8-27b",
             autoClear = enumOrDefault(prefs[Keys.AUTO_CLEAR], AutoClearOption.OFF),
+            scrollSmoothness = enumOrDefault(prefs[Keys.SCROLL_SMOOTHNESS], ScrollSmoothnessMode.AUTO),
             pinEnabled = prefs[Keys.PIN_ENABLED] ?: false,
             pinHash = prefs[Keys.PIN_HASH] ?: "",
             pinSalt = prefs[Keys.PIN_SALT] ?: "",
@@ -152,11 +220,10 @@ class FunChatStore(private val context: Context) {
                 databaseUrl = resolvedDbUrl,
                 roomId = prefs[Keys.ROOM_ID] ?: "",
                 passphrase = prefs[Keys.ROOM_PASS] ?: "",
-                displayName = prefs[Keys.DISPLAY_NAME]?.trim()
-                    ?.takeUnless { it.isBlank() || it.equals("You", ignoreCase = true) }
-                    ?: ""
+                displayName = resolvedDisplayName
             )
         )
+        setMyIdentitySync(context, resolvedFunChatId, resolvedDisplayName.ifBlank { null })
         if (existingFunChatId == null || prefs[Keys.ROOM_DB_URL].isNullOrBlank()) {
             context.funChatDataStore.edit {
                 it[Keys.MY_FUNCHAT_ID] = resolvedFunChatId
@@ -329,6 +396,7 @@ class FunChatStore(private val context: Context) {
             prefs[Keys.GROQ_API_KEY] = settings.groqApiKey
             prefs[Keys.GROQ_MODEL_ID] = settings.groqModelId
             prefs[Keys.AUTO_CLEAR] = settings.autoClear.name
+            prefs[Keys.SCROLL_SMOOTHNESS] = settings.scrollSmoothness.name
             prefs[Keys.PIN_ENABLED] = settings.pinEnabled
             prefs[Keys.PIN_HASH] = settings.pinHash
             prefs[Keys.PIN_SALT] = settings.pinSalt
@@ -345,6 +413,11 @@ class FunChatStore(private val context: Context) {
             prefs[Keys.ROOM_PASS] = settings.roomConfig.passphrase
             prefs[Keys.DISPLAY_NAME] = settings.roomConfig.displayName
         }
+        setMyIdentitySync(
+            context,
+            settings.myFunChatId.takeIf { it.isNotBlank() },
+            settings.roomConfig.displayName
+        )
         setAppLockEnabledSync(context, settings.pinEnabled && settings.pinHash.isNotBlank())
     }
 
@@ -353,6 +426,7 @@ class FunChatStore(private val context: Context) {
             prefs.clear()
             prefs[Keys.SEEDED] = true
         }
+        clearIdentitySync(context)
         setAppLockEnabledSync(context, false)
     }
 
@@ -380,6 +454,7 @@ class FunChatStore(private val context: Context) {
             put("geminiModelId", settings.geminiModelId)
             put("groqModelId", settings.groqModelId)
             put("autoClear", settings.autoClear.name)
+            put("scrollSmoothness", settings.scrollSmoothness.name)
             put("myMood", settings.myMood.name)
             put("myVibeNote", settings.myVibeNote)
             put("myFunChatId", settings.myFunChatId)
@@ -432,6 +507,7 @@ class FunChatStore(private val context: Context) {
                 geminiModelId = sObj.optString("geminiModelId", currentSettings.geminiModelId).ifBlank { "gemini-3.5-flash-lite" },
                 groqModelId = sObj.optString("groqModelId", currentSettings.groqModelId).ifBlank { "qwen/qwen3.8-27b" },
                 autoClear = enumOrDefault(sObj.optString("autoClear"), AutoClearOption.OFF),
+                scrollSmoothness = enumOrDefault(sObj.optString("scrollSmoothness"), currentSettings.scrollSmoothness),
                 myMood = enumOrDefault(sObj.optString("myMood"), currentSettings.myMood),
                 myVibeNote = sObj.optString("myVibeNote", currentSettings.myVibeNote),
                 myFunChatId = sObj.optString("myFunChatId", currentSettings.myFunChatId)

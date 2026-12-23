@@ -110,6 +110,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
@@ -117,12 +118,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.audio.VoiceChangerEngine
+import com.example.model.ChatListEntry
 import com.example.model.ChatMessage
 import com.example.model.ChatType
 import com.example.model.DoodleStroke
 import com.example.model.MessageEffect
 import com.example.model.MessageKind
 import com.example.model.MessageSender
+import com.example.model.ScrollSmoothnessMode
 import com.example.model.VoicePreset
 import com.example.ui.FunChatUiState
 import com.example.ui.FunChatViewModel
@@ -132,6 +135,7 @@ import com.example.ui.components.BreakingNewsMakerSheet
 import com.example.ui.components.ChatMessageRow
 import com.example.ui.components.ChecklistSheet
 import com.example.ui.components.CreatePollSheet
+import com.example.ui.components.DateDividerPill
 import com.example.ui.components.DecisionWheelBuilderSheet
 import com.example.ui.components.DedicationSheet
 import com.example.ui.components.DrawDoodleSheet
@@ -254,18 +258,35 @@ fun ChatScreen(
     var dismissedPinnedId by remember(chat.id) { mutableStateOf<String?>(null) }
 
     val coroutineScope = rememberCoroutineScope()
-    val reversedMessages = remember(messages) { messages.asReversed() }
-    var visibleLimit by remember(chat.id) { mutableIntStateOf(60) }
-    val visibleMessages = remember(reversedMessages, visibleLimit) { reversedMessages.take(visibleLimit) }
+    val entries = state.activeChatEntries
+    val reversedEntries = remember(entries) { entries.asReversed() }
+    var visibleLimit by remember(chat.id) { mutableIntStateOf(80) }
+    val visibleEntries = remember(reversedEntries, visibleLimit) { reversedEntries.take(visibleLimit) }
     var highlightedMessageId by remember(chat.id) { mutableStateOf<String?>(null) }
     var highlightTrigger by remember(chat.id) { mutableIntStateOf(0) }
 
+    // Safe API-gated frame-rate preference hint for Android 15+ (35+) without risking compile breaks
+    val hostView = LocalView.current
+    LaunchedEffect(state.settings.scrollSmoothness, hostView) {
+        if (Build.VERSION.SDK_INT >= 35) {
+            runCatching {
+                val targetHz = when (state.settings.scrollSmoothness) {
+                    ScrollSmoothnessMode.AUTO -> 0f
+                    ScrollSmoothnessMode.POWER_SAVER_60 -> 60f
+                    ScrollSmoothnessMode.HIGH_REFRESH_120 -> 120f
+                }
+                val method = hostView.javaClass.getMethod("setRequestedFrameRate", Float::class.javaPrimitiveType)
+                method.invoke(hostView, targetHz)
+            }
+        }
+    }
+
     fun scrollToAndHighlightMessage(targetId: String?) {
         if (targetId.isNullOrBlank()) return
-        val idx = reversedMessages.indexOfFirst { it.id == targetId }
+        val idx = reversedEntries.indexOfFirst { it is ChatListEntry.MessageEntry && it.message.id == targetId }
         if (idx < 0) return
         val needsExpand = idx >= visibleLimit
-        if (needsExpand) visibleLimit = idx + 20
+        if (needsExpand) visibleLimit = idx + 25
         coroutineScope.launch {
             if (needsExpand) delay(60L)
             listState.animateScrollToItem(idx)
@@ -333,7 +354,7 @@ fun ChatScreen(
             listState.firstVisibleItemIndex <= 1 && listState.firstVisibleItemScrollOffset < 160
         }
     }
-    var hasUnseenNewMessages by remember(chat.id) { mutableStateOf(false) }
+    var unseenCount by remember(chat.id) { mutableIntStateOf(0) }
     var lastSeenNewestId by remember(chat.id) { mutableStateOf(messages.lastOrNull()?.id) }
 
     val context = LocalContext.current
@@ -394,33 +415,38 @@ fun ChatScreen(
     }
 
     LaunchedEffect(chat.id) {
-        hasUnseenNewMessages = false
+        unseenCount = 0
         lastSeenNewestId = messages.lastOrNull()?.id
-        if (reversedMessages.isNotEmpty()) {
+        if (reversedEntries.isNotEmpty()) {
             listState.scrollToItem(0)
         }
     }
 
     LaunchedEffect(isAtBottom) {
-        if (isAtBottom) hasUnseenNewMessages = false
+        if (isAtBottom) unseenCount = 0
     }
 
     LaunchedEffect(messages.lastOrNull()?.id, messages.size) {
         val newest = messages.lastOrNull() ?: return@LaunchedEffect
         if (newest.id != lastSeenNewestId) {
             lastSeenNewestId = newest.id
-            if (newest.sender == MessageSender.ME || isAtBottom) {
-                hasUnseenNewMessages = false
+            val isMyOutgoing = if (myUid.isNotBlank() && newest.senderId.isNotBlank()) {
+                newest.senderId.trim().equals(myUid.trim(), ignoreCase = true)
+            } else {
+                newest.sender == MessageSender.ME
+            }
+            if (isMyOutgoing || isAtBottom) {
+                unseenCount = 0
                 listState.animateScrollToItem(0)
             } else {
-                hasUnseenNewMessages = true
+                unseenCount += 1
             }
         }
     }
 
     // Keep latest message & "typing..." indicator clearly visible when keyboard opens or peer starts typing
     LaunchedEffect(imeBottomPx) {
-        if (imeBottomPx > 0 && isAtBottom && (reversedMessages.isNotEmpty() || state.isTypingActive || isFriendTyping)) {
+        if (imeBottomPx > 0 && isAtBottom && (reversedEntries.isNotEmpty() || state.isTypingActive || isFriendTyping)) {
             listState.animateScrollToItem(0)
         }
     }
@@ -733,71 +759,84 @@ fun ChatScreen(
                 }
 
                 items(
-                    items = visibleMessages,
-                    key = { it.id },
-                    contentType = { it.kind }
-                ) { msg ->
-                    ChatMessageRow(
-                        message = msg,
-                        playingSoundId = state.playingSoundId,
-                        playingVoiceId = state.playingVoiceId,
-                        playingVoiceProgress = state.playingVoiceProgress,
-                        voiceSpeedMultiplier = state.voiceSpeedMultiplier,
-                        showSenderName = isGroup,
-                        currentUserId = myUid,
-                        myDisplayName = myRealName,
-                        friendDisplayName = friendRealName,
-                        isHighlighted = msg.id == highlightedMessageId,
-                        onQuotedMessageTap = { targetId -> scrollToAndHighlightMessage(targetId) },
-                        onReact = { emoji -> viewModel.toggleReaction(msg.id, emoji) },
-                        onReply = { viewModel.setReplyTarget(msg) },
-                        onTogglePin = { viewModel.togglePin(msg.id) },
-                        onOpenGhostwriter = {
-                            viewModel.openGhostwriterFor(msg.text)
-                            showAiSheet = true
-                        },
-                        onRoastThis = { viewModel.roastOrHypeMessage(msg, isRoast = true) },
-                        onHypeThis = { viewModel.roastOrHypeMessage(msg, isRoast = false) },
-                        onPlaySound = { sfx -> viewModel.playSoundEffect(msg.id, sfx) },
-                        onPlayVoice = { vn, preset -> viewModel.playVoiceNote(msg.id, vn, preset) },
-                        onStopVoice = viewModel::stopVoicePlayback,
-                        onVoicePresetChange = { preset -> viewModel.updateVoiceNotePreset(msg.id, preset) },
-                        onCycleVoiceSpeed = viewModel::cycleVoiceSpeed,
-                        onPollVote = { idx -> viewModel.votePoll(msg.id, idx) },
-                        onOpenGift = { viewModel.openGift(msg.id) },
-                        onToggleChecklistItem = { itemId -> viewModel.toggleChecklistItem(msg.id, itemId) },
-                        onTriggerVibe = { vibe -> viewModel.triggerVibeOverlay(vibe) },
-                        onScratchRevealed = { viewModel.markScratchRevealed(msg.id) },
-                        onSpoilerRevealed = { viewModel.markSpoilerRevealed(msg.id) },
-                        onViewOnceOpened = { viewModel.openViewOnceSecret(msg.id) },
-                        onViewOnceBurned = { viewModel.burnViewOnceSecret(msg.id) },
-                        onAddToDoodle = { strokes ->
-                            doodleInitialStrokes = strokes
-                            showDoodle = true
-                        },
-                        onWheelSpin = { idx, label, ch -> viewModel.updateWheelResult(msg.id, idx, label, ch) },
-                        onDecisionWheelSpin = { idx, label -> viewModel.spinDecisionWheel(msg.id, idx, label) },
-                        onRpsPick = { pick -> viewModel.playRpsPick(msg.id, pick) },
-                        onRpsNextRound = { viewModel.nextRpsRound(msg.id) },
-                        onEmojiGuessSubmit = { guess -> viewModel.submitEmojiGuess(msg.id, guess) },
-                        onTttMove = { cell -> viewModel.playTttMove(msg.id, cell) },
-                        onTttReset = { viewModel.resetTtt(msg.id) },
-                        onLikelyVote = { vote -> viewModel.voteLikely(msg.id, vote) },
-                        onQuizAnswer = { idx -> viewModel.answerQuiz(msg.id, idx) },
-                        onQuizReset = { viewModel.resetQuiz(msg.id) },
-                        onTruthGuess = { idx -> viewModel.guessTruth(msg.id, idx) },
-                        modifier = Modifier.animateItem(
-                            fadeInSpec = tween(220),
-                            placementSpec = spring(
-                                dampingRatio = Spring.DampingRatioLowBouncy,
-                                stiffness = Spring.StiffnessMediumLow
-                            ),
-                            fadeOutSpec = tween(140)
-                        )
-                    )
+                    items = visibleEntries,
+                    key = { it.key },
+                    contentType = { it.contentType }
+                ) { entry ->
+                    when (entry) {
+                        is ChatListEntry.DateHeader -> {
+                            DateDividerPill(label = entry.label)
+                        }
+                        is ChatListEntry.MessageEntry -> {
+                            val msg = entry.message
+                            ChatMessageRow(
+                                message = msg,
+                                playingSoundId = state.playingSoundId,
+                                playingVoiceId = state.playingVoiceId,
+                                playingVoiceProgress = state.playingVoiceProgress,
+                                voiceSpeedMultiplier = state.voiceSpeedMultiplier,
+                                showSenderName = isGroup,
+                                currentUserId = myUid,
+                                myDisplayName = myRealName,
+                                friendDisplayName = friendRealName,
+                                isHighlighted = msg.id == highlightedMessageId,
+                                isFromMeOverride = entry.isFromMe,
+                                isAiOverride = entry.isAi,
+                                isFirstInGroup = entry.isFirstInGroup,
+                                isLastInGroup = entry.isLastInGroup,
+                                formattedTime = entry.formattedTime,
+                                onRetrySend = if (msg.sendFailed) {
+                                    { viewModel.retryFailedMessage(chat.id, msg.id) }
+                                } else null,
+                                onQuotedMessageTap = { targetId -> scrollToAndHighlightMessage(targetId) },
+                                onReact = { emoji -> viewModel.toggleReaction(msg.id, emoji) },
+                                onReply = { viewModel.setReplyTarget(msg) },
+                                onTogglePin = { viewModel.togglePin(msg.id) },
+                                onOpenGhostwriter = {
+                                    viewModel.openGhostwriterFor(msg.text)
+                                    showAiSheet = true
+                                },
+                                onRoastThis = { viewModel.roastOrHypeMessage(msg, isRoast = true) },
+                                onHypeThis = { viewModel.roastOrHypeMessage(msg, isRoast = false) },
+                                onPlaySound = { sfx -> viewModel.playSoundEffect(msg.id, sfx) },
+                                onPlayVoice = { vn, preset -> viewModel.playVoiceNote(msg.id, vn, preset) },
+                                onStopVoice = viewModel::stopVoicePlayback,
+                                onVoicePresetChange = { preset -> viewModel.updateVoiceNotePreset(msg.id, preset) },
+                                onCycleVoiceSpeed = viewModel::cycleVoiceSpeed,
+                                onPollVote = { idx -> viewModel.votePoll(msg.id, idx) },
+                                onOpenGift = { viewModel.openGift(msg.id) },
+                                onToggleChecklistItem = { itemId -> viewModel.toggleChecklistItem(msg.id, itemId) },
+                                onTriggerVibe = { vibe -> viewModel.triggerVibeOverlay(vibe) },
+                                onScratchRevealed = { viewModel.markScratchRevealed(msg.id) },
+                                onSpoilerRevealed = { viewModel.markSpoilerRevealed(msg.id) },
+                                onViewOnceOpened = { viewModel.openViewOnceSecret(msg.id) },
+                                onViewOnceBurned = { viewModel.burnViewOnceSecret(msg.id) },
+                                onAddToDoodle = { strokes ->
+                                    doodleInitialStrokes = strokes
+                                    showDoodle = true
+                                },
+                                onWheelSpin = { idx, label, ch -> viewModel.updateWheelResult(msg.id, idx, label, ch) },
+                                onDecisionWheelSpin = { idx, label -> viewModel.spinDecisionWheel(msg.id, idx, label) },
+                                onRpsPick = { pick -> viewModel.playRpsPick(msg.id, pick) },
+                                onRpsNextRound = { viewModel.nextRpsRound(msg.id) },
+                                onEmojiGuessSubmit = { guess -> viewModel.submitEmojiGuess(msg.id, guess) },
+                                onTttMove = { cell -> viewModel.playTttMove(msg.id, cell) },
+                                onTttReset = { viewModel.resetTtt(msg.id) },
+                                onLikelyVote = { vote -> viewModel.voteLikely(msg.id, vote) },
+                                onQuizAnswer = { idx -> viewModel.answerQuiz(msg.id, idx) },
+                                onQuizReset = { viewModel.resetQuiz(msg.id) },
+                                onTruthGuess = { idx -> viewModel.guessTruth(msg.id, idx) },
+                                modifier = Modifier.animateItem(
+                                    fadeInSpec = tween(160),
+                                    placementSpec = null,
+                                    fadeOutSpec = tween(120)
+                                )
+                            )
+                        }
+                    }
                 }
 
-                if (reversedMessages.size > visibleLimit) {
+                if (reversedEntries.size > visibleLimit) {
                     item(key = "load_older_messages", contentType = "load_older") {
                         Box(
                             modifier = Modifier
@@ -809,48 +848,61 @@ fun ChatScreen(
                                 onClick = { visibleLimit += 60 },
                                 modifier = Modifier.testTag("load_older_button")
                             ) {
-                                Text("Load older messages (${reversedMessages.size - visibleLimit} more)")
+                                Text("Load older messages (${reversedEntries.size - visibleLimit} more)")
                             }
                         }
                     }
                 }
             }
 
+            // WhatsApp-style floating scroll-to-bottom circular button with unread badge
             androidx.compose.animation.AnimatedVisibility(
-                visible = hasUnseenNewMessages && !isAtBottom,
+                visible = !isAtBottom && reversedEntries.isNotEmpty(),
+                enter = fadeIn(tween(150)),
+                exit = fadeOut(tween(150)),
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 12.dp)
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 14.dp, bottom = 14.dp)
             ) {
-                Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = palette.colorScheme.primary,
-                    tonalElevation = 6.dp,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(22.dp))
-                        .clickable {
-                            hasUnseenNewMessages = false
-                            coroutineScope.launch { listState.animateScrollToItem(0) }
-                        }
-                        .testTag("new_messages_pill")
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+                Box(contentAlignment = Alignment.TopEnd) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        tonalElevation = 6.dp,
+                        shadowElevation = 4.dp,
+                        border = BorderStroke(0.8.dp, palette.borderColor.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                unseenCount = 0
+                                coroutineScope.launch { listState.animateScrollToItem(0) }
+                            }
+                            .testTag("scroll_to_bottom_fab")
                     ) {
-                        Icon(
-                            Icons.Rounded.ArrowDownward,
-                            contentDescription = "Scroll to newest messages",
-                            tint = palette.colorScheme.onPrimary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = "New messages",
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                            color = palette.colorScheme.onPrimary
-                        )
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Rounded.ArrowDownward,
+                                contentDescription = "Scroll to newest messages",
+                                tint = palette.colorScheme.primary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                    if (unseenCount > 0) {
+                        Surface(
+                            shape = CircleShape,
+                            color = palette.colorScheme.primary,
+                            contentColor = palette.colorScheme.onPrimary,
+                            modifier = Modifier.padding(top = 0.dp, end = 0.dp)
+                        ) {
+                            Text(
+                                text = if (unseenCount > 99) "99+" else unseenCount.toString(),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
                     }
                 }
             }

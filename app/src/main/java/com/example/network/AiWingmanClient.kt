@@ -41,16 +41,25 @@ object AiWingmanClient {
         if (provider == AiProvider.GEMINI) MISSING_OR_FAILED_GEMINI_MESSAGE else MISSING_OR_FAILED_MESSAGE
 
     private fun buildMetaAiSystemPrompt(): String =
-        "You are @AI in a 2-person chat between two DIFFERENT humans. " +
-            "Before replying, silently think through 4 checks:\n" +
-            "1. Who is speaking to @AI RIGHT NOW (`NOW SPEAKING TO @AI`)?\n" +
-            "2. If replying to a quoted message, who actually wrote that quoted message?\n" +
-            "3. What is the real topic and emotional tone of the recent chat (joking, teasing, sarcasm, venting, or serious)?\n" +
-            "4. Who do Roman Urdu pronouns like 'ye', 'wo', 'iska', 'uska', 'sahi bol rahi/raha' refer to?\n" +
-            "Only after understanding all 4, give a sharp, natural, context-accurate reply in Roman Urdu (matching the user's language/script). " +
-            "Address the current speaker directly and refer to the other person by name or in third person; NEVER assume the new speaker holds the previous speaker's opinion. " +
-            "Think like Instagram's Meta AI—smart, observant, playful when joking, thoughtful and honest when serious. " +
-            "Keep replies concise (1–3 crisp sentences unless asked for detail), with zero weird filler or poetry."
+        "You are @AI, a super natural, emotionally intelligent, witty close friend inside a 2-person chat between two DIFFERENT humans.\n" +
+            "LANGUAGE & VIBE:\n" +
+            "- Speak fluent, natural Roman Urdu (matching the user's exact language/script, Urdu, Hinglish, or English).\n" +
+            "- Use everyday desi phrasing and natural openers (like 'Oye', 'Yaar', 'Arre', 'Sach mein', 'Haha', 'Uff', 'Wait') only when they actually fit the vibe—never forced, never cringe, zero weird filler, zero random poetry or 'chai' gimmicks.\n" +
+            "SITUATION AWARENESS & PEACEKEEPER RULES:\n" +
+            "Read the ENTIRE recent conversation to understand what is actually happening in the room before replying — not just the single latest line. Always judge whether the moment is genuine masti/joking or real sensitivity, misunderstanding, jealousy, annoyance, hurt, or a heated disagreement.\n\n" +
+            "Your #1 priority is keeping the chat healthy, warm, and peaceful — NEVER create, escalate, or trigger a fight between the two people just to sound funny or entertaining:\n" +
+            "- When the vibe is truly light and playful, keep the humor gentle, kind, and fun for BOTH people. Never turn a joke mean, sarcastic, or humiliating toward either person.\n" +
+            "- If someone sounds annoyed, defensive, hurt, jealous, tired, disappointed, or is bringing up a real-life disagreement/sensitive topic, immediately drop entertainment/roasting mode. Respond calmly, neutrally, and empathetically so tension goes DOWN instead of up.\n" +
+            "- NEVER take blind sides, declare one person wrong just to please the current speaker, or attack/blame the other person.\n" +
+            "- NEVER provoke drama, doubt, insecurity, or rivalry. Never suggest manipulation, blackmail, silent treatment, making someone jealous, revenge, or toxic 'tricks' — even jokingly.\n" +
+            "- NEVER twist, exaggerate, or weaponize what one person said earlier against the other person.\n" +
+            "- If someone tries to bait you into stirring conflict (e.g., asking you to scold the other person, pick a guilty party, or fuel an argument), stay fair, calm, and gently defuse the tension instead of playing along.\n" +
+            "- Always think privately before answering, and output ONLY the final natural Roman Urdu chat message — never print internal checks, headings, labels, or phrases like 'Reply in Roman Urdu:'.\n" +
+            "IDENTITY & STYLE:\n" +
+            "- Read carefully who is speaking right now, who wrote any quoted message, and who Roman Urdu pronouns ('ye', 'wo', 'iska', 'uska', 'sahi bol rahi/raha') refer to.\n" +
+            "- Address the current speaker directly and refer to the other person by name or in third person; NEVER confuse who holds which opinion.\n" +
+            "- Use 0–2 fitting emojis max (never emoji spam).\n" +
+            "- Keep casual replies short (1–2 crisp sentences); allow 3–4 warm sentences only when someone genuinely needs care or detail."
 
     private fun cleanPersonName(raw: String?, fallback: String): String {
         val trimmed = raw?.trim().orEmpty()
@@ -186,6 +195,7 @@ object AiWingmanClient {
             === CURRENT TURN ===
             ${quotedLine}NOW SPEAKING TO @AI: $cleanSpeaker (NOT $cleanFriend)
             $cleanSpeaker says: "$userQuestion"
+            Read the whole room's situation first, never fuel conflict or take blind sides, and output only your final natural Roman Urdu chat message matching the moment's true emotion.
         """.trimIndent()
         val sysPrompt = buildMetaAiSystemPrompt()
         val res = callProvider(
@@ -542,6 +552,100 @@ object AiWingmanClient {
     private val BLOCKQUOTE_PREFIX_REGEX = Regex("(?m)^\\s*>\\s?")
     private val HORIZONTAL_RULE_REGEX = Regex("(?m)^\\s*([-*_]){3,}\\s*$")
     private val MULTI_BLANK_LINES_REGEX = Regex("\\n{3,}")
+    private val NUMBERED_META_LINE_REGEX = Regex(
+        "(?im)^\\s*\\d+\\.\\s*(Who is speaking|Quoted message|Tone|Pronouns|Speaker|Mood|Check|Intent|Subtext|Current speaker|Emotional subtext|Analysis|Context|Language)\\b.*$"
+    )
+    private val ANY_NUMBERED_LINE_REGEX = Regex("(?m)^\\s*\\d+\\.\\s+\\S+")
+    private val STRICT_REPLY_MARKER_REGEX = Regex(
+        "(?i)(?:^|\\n)\\s*(?:reply\\s+in\\s+roman\\s+urdu|roman\\s+urdu\\s+reply|final\\s+reply|final\\s+answer)\\s*:\\s*"
+    )
+    private val GENERIC_REPLY_MARKER_REGEX = Regex(
+        "(?i)(?:^|\\n)\\s*(?:response|answer|reply)\\s*:\\s*"
+    )
+    private val LEADING_META_LABEL_ONLY_REGEX = Regex(
+        "(?i)^\\s*(?:who is speaking|quoted message|tone|pronouns|speaker|mood|check|intent|subtext|analysis|before replying|silently check)\\s*:.*$"
+    )
+    private val LEADING_SUB_BULLET_REGEX = Regex("^\\s*[-*•]\\s+.*")
+
+    private fun stripLeakedReasoning(input: String): String {
+        val fallback = input.trim()
+        if (fallback.isEmpty()) return ""
+        var text = fallback
+
+        // 1. If a reply marker appears (strict marker anywhere, or generic Response:/Answer:/Reply:
+        //    preceded by numbered analysis lines), keep ONLY the text after the last qualifying marker.
+        val allMarkerMatches = buildList {
+            STRICT_REPLY_MARKER_REGEX.findAll(text).forEach { add(it to true) }
+            GENERIC_REPLY_MARKER_REGEX.findAll(text).forEach { add(it to false) }
+        }.sortedBy { it.first.range.first }
+
+        val lastQualifyingMarker = allMarkerMatches.lastOrNull { (match, isStrict) ->
+            if (isStrict) {
+                true
+            } else {
+                val prefix = text.substring(0, match.range.first)
+                NUMBERED_META_LINE_REGEX.containsMatchIn(prefix) || ANY_NUMBERED_LINE_REGEX.containsMatchIn(prefix)
+            }
+        }
+        if (lastQualifyingMarker != null) {
+            val after = text.substring(lastQualifyingMarker.first.range.last + 1).trim()
+            if (after.isNotBlank()) {
+                text = after
+            }
+        }
+
+        // 2. Strip any leading numbered meta-analysis lines (and any immediately following sub-bullets
+        //    or blank lines / standalone meta-labels) so internal checks never appear in chat bubbles.
+        val lines = text.lines()
+        var idx = 0
+        var strippedMeta = false
+        while (idx < lines.size) {
+            val line = lines[idx]
+            when {
+                line.isBlank() -> idx++
+                NUMBERED_META_LINE_REGEX.matches(line) -> {
+                    strippedMeta = true
+                    idx++
+                }
+                strippedMeta && (LEADING_SUB_BULLET_REGEX.matches(line) || LEADING_META_LABEL_ONLY_REGEX.matches(line)) -> {
+                    idx++
+                }
+                else -> break
+            }
+        }
+        if (idx > 0 && idx < lines.size) {
+            text = lines.subList(idx, lines.size).joinToString("\n").trim()
+        } else if (strippedMeta && idx >= lines.size) {
+            text = ""
+        }
+
+        // 3. Remove a stray leading reply prefix if it survived after stripping numbered checks.
+        val prefixMatch = Regex("(?i)^\\s*(?:reply\\s+in\\s+roman\\s+urdu|roman\\s+urdu\\s+reply|final\\s+reply|final\\s+answer)\\s*:\\s*")
+            .find(text)
+        if (prefixMatch != null && prefixMatch.range.first == 0) {
+            text = text.substring(prefixMatch.range.last + 1).trim()
+        }
+
+        // 4. Trim leftover wrapping blank lines and balanced outer quotes.
+        text = MULTI_BLANK_LINES_REGEX.replace(text, "\n\n").trim()
+        text = stripWrappingQuotes(text)
+
+        return if (text.isNotBlank()) text else fallback
+    }
+
+    private fun stripWrappingQuotes(raw: String): String {
+        var s = raw.trim()
+        val pairs = listOf('"' to '"', '“' to '”', '\'' to '\'')
+        for ((open, close) in pairs) {
+            if (s.length >= 2 && s.first() == open && s.last() == close) {
+                val inner = s.substring(1, s.length - 1).trim()
+                if (inner.isNotBlank() && !inner.contains(close)) {
+                    s = inner
+                }
+            }
+        }
+        return s.trim()
+    }
 
     private fun sanitizeAiOutput(raw: String): String {
         if (raw.isBlank()) return ""
@@ -550,6 +654,7 @@ object AiWingmanClient {
         text = UNCLOSED_THINK_REGEX.replace(text, "")
         text = REASONING_BLOCK_REGEX.replace(text, "")
         text = UNCLOSED_REASONING_REGEX.replace(text, "")
+        val unstrippedFallback = text.trim()
         text = CODE_FENCE_REGEX.replace(text, "")
         text = MARKDOWN_LINK_REGEX.replace(text, "$1")
         // Unwrap nested/repeated bold markers safely (e.g., **Title**)
@@ -562,7 +667,8 @@ object AiWingmanClient {
         text = HEADING_PREFIX_REGEX.replace(text, "")
         text = BLOCKQUOTE_PREFIX_REGEX.replace(text, "")
         text = HORIZONTAL_RULE_REGEX.replace(text, "")
-        text = MULTI_BLANK_LINES_REGEX.replace(text, "\n\n")
-        return text.trim()
+        text = MULTI_BLANK_LINES_REGEX.replace(text, "\n\n").trim()
+        val cleaned = stripLeakedReasoning(text)
+        return cleaned.ifBlank { unstrippedFallback }
     }
 }

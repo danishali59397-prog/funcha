@@ -78,13 +78,24 @@ object FirebaseRestSync {
         return roomId.trim().matches(Regex("^[A-Za-z0-9]{8,24}$"))
     }
 
+    /**
+     * Generates a 20-character lexicographically sortable Firebase Push ID
+     * equivalent to FirebaseDatabase push().key, strictly monotonic across concurrent calls.
+     */
+    fun generatePushKey(nowMs: Long = System.currentTimeMillis()): String =
+        RoomCrypto.generateFirebasePushKey(nowMs)
+
+    /**
+     * Encrypts and writes a message using Firebase RTDB ServerValue.TIMESTAMP ({".sv":"timestamp"}).
+     * Returns the authoritative server timestamp echoed back by Firebase.
+     */
     suspend fun pushMessage(
         config: LiveRoomConfig,
         key: SecretKeySpec,
         message: ChatMessage,
         senderTag: String = "",
         myFunChatId: String = ""
-    ): Result<Unit> = withContext(Dispatchers.IO) {
+    ): Result<Long> = withContext(Dispatchers.IO) {
         runCatching {
             val base = sanitizeAndValidateBaseUrl(config.databaseUrl).getOrThrow()
             require(isValidRoomId(config.roomId)) { "Invalid Room ID" }
@@ -98,7 +109,10 @@ object FirebaseRestSync {
             val safeSenderName = message.senderName.trim()
                 .takeUnless { it.isBlank() || it.equals("You", ignoreCase = true) }
                 ?: fallbackName
+            val pushKey = message.firebaseKey.ifBlank { message.id }
             val jsonObj = MessageJsonCodec.encodeMessage(message).apply {
+                put("fbKey", pushKey)
+                if (message.clientSeq > 0L) put("seq", message.clientSeq)
                 if (isAiMsg) {
                     put("senderId", "funchat_ai")
                     put("senderName", "@AI")
@@ -110,19 +124,26 @@ object FirebaseRestSync {
                 }
             }
             val enc = RoomCrypto.encrypt(jsonObj.toString(), key)
+            val serverTsPlaceholder = JSONObject().put(".sv", "timestamp")
             val envelope = JSONObject().apply {
                 put("iv", enc.ivB64)
                 put("ct", enc.ctB64)
-                put("ts", message.timestamp)
+                put("ts", serverTsPlaceholder)
                 put("status", DeliveryStatus.SENT.wireValue)
+                if (message.clientSeq > 0L) put("seq", message.clientSeq)
             }
-            val url = "$base/rooms/${config.roomId.trim()}/messages/${message.id}.json"
+            val url = "$base/rooms/${config.roomId.trim()}/messages/$pushKey.json"
             val req = Request.Builder()
                 .url(url)
                 .put(envelope.toString().toRequestBody(jsonType))
                 .build()
             client.newCall(req).execute().use { res ->
+                val rawBody = res.body?.string().orEmpty()
                 if (!res.isSuccessful) error("Sync HTTP ${res.code}")
+                val serverTs = runCatching {
+                    JSONObject(rawBody).optLong("ts", 0L)
+                }.getOrDefault(0L)
+                if (serverTs > 0L) serverTs else message.effectiveTimestamp
             }
         }
     }
@@ -297,7 +318,8 @@ object FirebaseRestSync {
         val notModified: Boolean = false,
         val etag: String? = null,
         val envelopeFingerprints: Map<String, String> = emptyMap(),
-        val statusUpdates: Map<String, DeliveryStatus> = emptyMap()
+        val statusUpdates: Map<String, DeliveryStatus> = emptyMap(),
+        val serverTimestampUpdates: Map<String, Long> = emptyMap()
     )
 
     suspend fun pullRoom(
@@ -357,6 +379,7 @@ object FirebaseRestSync {
                 val root = JSONObject(raw)
                 val messages = mutableListOf<ChatMessage>()
                 val statusUpdates = LinkedHashMap<String, DeliveryStatus>()
+                val serverTsUpdates = LinkedHashMap<String, Long>()
                 val nextFingerprints = LinkedHashMap<String, String>(cachedFingerprints.size + 8)
                 var failures = 0
                 root.optJSONObject("messages")?.let { msgsObj ->
@@ -366,15 +389,18 @@ object FirebaseRestSync {
                         val env = msgsObj.optJSONObject(id) ?: continue
                         val iv = env.optString("iv", "")
                         val ct = env.optString("ct", "")
-                        val ts = env.optLong("ts", System.currentTimeMillis())
+                        val envTs = env.optLong("ts", 0L)
+                        val ts = if (envTs > 0L) envTs else System.currentTimeMillis()
+                        val envSeq = env.optLong("seq", 0L)
                         if (iv.isBlank() || ct.isBlank()) continue
                         val envStatus = DeliveryStatus.fromWire(env.optString("status", ""))
                             ?: DeliveryStatus.SENT
                         statusUpdates[id] = envStatus
-                        val fp = "$ts:${ct.hashCode()}:${ct.length}"
+                        if (envTs > 0L) serverTsUpdates[id] = envTs
+                        val fp = "$envTs:${ct.hashCode()}:${ct.length}"
                         nextFingerprints[id] = fp
                         // Skip AES-256-GCM re-decryption for already-cached unchanged message envelopes;
-                        // statusUpdates above still carries any tick transition (sent -> delivered -> read)!
+                        // statusUpdates & serverTsUpdates above still carry tick & server timestamp transitions!
                         if (cachedFingerprints[id] == fp) continue
                         val dec = RoomCrypto.decrypt(iv, ct, key)
                         if (dec.isSuccess) {
@@ -386,20 +412,25 @@ object FirebaseRestSync {
                                 senderIdField == "ai_assistant"
                             val decoded = MessageJsonCodec.decodeMessage(decJson)
                             if (decoded != null) {
-                                val normalized = if (isAiPayload || decoded.sender == MessageSender.AI || decoded.kind == MessageKind.AI_REPLY) {
+                                    val normalized = if (isAiPayload || decoded.sender == MessageSender.AI || decoded.kind == MessageKind.AI_REPLY) {
                                     decoded.copy(
                                         sender = MessageSender.AI,
                                         kind = MessageKind.AI_REPLY,
                                         senderId = "funchat_ai",
                                         senderName = "@AI",
+                                        timestamp = ts,
+                                        serverTimestamp = if (envTs > 0L) envTs else decoded.serverTimestamp,
+                                        firebaseKey = id,
+                                        clientSeq = if (envSeq > 0L) envSeq else decoded.clientSeq,
+                                        timestampPending = false,
+                                        sendFailed = false,
                                         deliveryStatus = envStatus
                                     )
                                 } else {
                                     val isFromOther = when {
                                         senderIdField.isNotBlank() -> !isSelfPeer(senderIdField)
                                         peerTag.isNotBlank() -> !isSelfPeer(peerTag)
-                                        else -> decoded.sender == MessageSender.ME &&
-                                            !decoded.senderName.equals(cleanMyName, ignoreCase = true)
+                                        else -> !decoded.senderName.equals(cleanMyName, ignoreCase = true)
                                     }
                                     val effectiveSenderId = when {
                                         senderIdField.isNotBlank() -> senderIdField
@@ -420,6 +451,12 @@ object FirebaseRestSync {
                                         sender = if (isFromOther) MessageSender.FRIEND else MessageSender.ME,
                                         senderId = effectiveSenderId,
                                         senderName = resolvedName,
+                                        timestamp = ts,
+                                        serverTimestamp = if (envTs > 0L) envTs else decoded.serverTimestamp,
+                                        firebaseKey = id,
+                                        clientSeq = if (envSeq > 0L) envSeq else decoded.clientSeq,
+                                        timestampPending = false,
+                                        sendFailed = false,
                                         deliveryStatus = envStatus
                                     )
                                 }
@@ -503,7 +540,11 @@ object FirebaseRestSync {
                     }
                 }
                 PullResult(
-                    messages = messages.sortedBy { it.timestamp },
+                    messages = messages.sortedWith(
+                        compareBy<ChatMessage> { it.effectiveTimestamp }
+                            .thenBy { it.firebaseKey.ifBlank { it.id } }
+                            .thenBy { it.clientSeq }
+                    ),
                     friendMood = peerMood,
                     vibeNotes = remoteVibes,
                     decryptFailures = failures,
@@ -511,7 +552,8 @@ object FirebaseRestSync {
                     notModified = false,
                     etag = nextEtag,
                     envelopeFingerprints = nextFingerprints,
-                    statusUpdates = statusUpdates
+                    statusUpdates = statusUpdates,
+                    serverTimestampUpdates = serverTsUpdates
                 )
             }
         }

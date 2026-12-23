@@ -1,5 +1,9 @@
 package com.example.ui.components
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -38,6 +42,7 @@ import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -47,6 +52,8 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.Icon
@@ -87,6 +94,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -143,6 +151,12 @@ fun ChatMessageRow(
     myDisplayName: String = "",
     friendDisplayName: String = "",
     isHighlighted: Boolean = false,
+    isFromMeOverride: Boolean? = null,
+    isAiOverride: Boolean? = null,
+    isFirstInGroup: Boolean = true,
+    isLastInGroup: Boolean = true,
+    formattedTime: String = "",
+    onRetrySend: (() -> Unit)? = null,
     onQuotedMessageTap: (String) -> Unit = {},
     onReact: (String) -> Unit,
     onReply: () -> Unit,
@@ -184,13 +198,20 @@ fun ChatMessageRow(
 
     val palette = LocalFunPalette.current
     val bubbleStyle = LocalBubbleStyle.current
-    val isAi = message.sender == MessageSender.AI ||
-        message.kind == MessageKind.AI_REPLY ||
-        message.senderId == "funchat_ai"
-    val isMe = !isAi && if (currentUserId.isNotBlank() && message.senderId.isNotBlank()) {
-        message.senderId.equals(currentUserId, ignoreCase = true)
+    val isAi = isAiOverride ?: (
+        message.sender == MessageSender.AI ||
+            message.kind == MessageKind.AI_REPLY ||
+            message.senderId.equals("funchat_ai", ignoreCase = true) ||
+            message.senderId.equals("AI", ignoreCase = true)
+        )
+    val isMe = if (isAi) {
+        false
     } else {
-        message.sender == MessageSender.ME
+        isFromMeOverride ?: if (currentUserId.isNotBlank() && message.senderId.isNotBlank()) {
+            message.senderId.trim().equals(currentUserId.trim(), ignoreCase = true)
+        } else {
+            message.sender == MessageSender.ME
+        }
     }
     val rawSenderName = message.senderName.trim()
     val isGenericName = rawSenderName.isBlank() ||
@@ -226,7 +247,12 @@ fun ChatMessageRow(
             containsHandleMention(message.text, myDisplayName.trim())
     }
     var showActionBar by remember { mutableStateOf(false) }
+    var showCopyMenu by remember { mutableStateOf(false) }
+    val copyText = remember(message.text, message.decryptError) {
+        if (message.decryptError) "" else message.text.trim()
+    }
 
+    val context = LocalContext.current
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -243,8 +269,16 @@ fun ChatMessageRow(
     }
     val mentionAiColor = if (fgColor.luminance() > 0.5f) Color(0xFFFFD166) else Color(0xFF7C3AED)
     val mentionFriendColor = if (fgColor.luminance() > 0.5f) Color(0xFF7DD3FC) else Color(0xFF0284C7)
-    val shape = remember(bubbleStyle, isMe) { bubbleShapeFor(bubbleStyle, isMe) }
-    val timeLabel = remember(message.timestamp) { formatClock(message.timestamp) }
+    val shape = remember(bubbleStyle, isMe, isFirstInGroup) {
+        if (!isFirstInGroup && bubbleStyle == BubbleStyle.MODERN_PILL) {
+            FOLLOWUP_GROUP_SHAPE
+        } else {
+            bubbleShapeFor(bubbleStyle, isMe)
+        }
+    }
+    val timeLabel = remember(formattedTime, message.effectiveTimestamp) {
+        formattedTime.ifBlank { formatClock(message.effectiveTimestamp) }
+    }
 
     val bubbleAlpha = when (bubbleStyle) {
         BubbleStyle.NEON_GLASS -> 0.80f
@@ -262,7 +296,7 @@ fun ChatMessageRow(
     val borderStroke = remember(bubbleStyle, isMe, isAi, palette) {
         bubbleBorderFor(palette, bubbleStyle, isMe = isMe, isAi = isAi)
     }
-    val shadowElev = if (bubbleStyle == BubbleStyle.SOFT_ROUNDED_SHADOW) 7.dp else 0.dp
+    val shadowElev = if (bubbleStyle == BubbleStyle.SOFT_ROUNDED_SHADOW) 2.dp else 0.dp
 
     // Soft 1-second highlight glow pulse when jumped to from a quoted reply
     val highlightGlow = remember(message.id) { Animatable(0f) }
@@ -289,18 +323,22 @@ fun ChatMessageRow(
         }
     }
 
+    val topGap = if (isFirstInGroup) 6.dp else 1.5.dp
+    val bottomGap = if (isLastInGroup) 2.dp else 1.dp
+    val showHeaderPill = (isFirstInGroup && (!isMe || isAi || showSenderName)) || isMentioningMe
+
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 3.dp),
-        horizontalAlignment = if (isMe) Alignment.End else Alignment.Start
+            .padding(start = 10.dp, end = 10.dp, top = topGap, bottom = bottomGap),
+        horizontalAlignment = if (isMe && !isAi) Alignment.End else Alignment.Start
     ) {
-        // Sender label + AI badge with subtle readability pill so names stay crisp over any wallpaper
-        if (!isMe || isAi || showSenderName) {
+        // Sender label + AI badge with subtle readability pill (shown cleanly on first bubble of each group)
+        if (showHeaderPill) {
             Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = if (palette.id.isDark) Color.Black.copy(alpha = 0.42f) else Color.White.copy(alpha = 0.78f),
-                modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 3.dp)
+                shape = HEADER_PILL_SHAPE,
+                color = if (palette.id.isDark) Color.Black.copy(alpha = 0.44f) else Color.White.copy(alpha = 0.80f),
+                modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 2.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -344,6 +382,10 @@ fun ChatMessageRow(
             }
         }
 
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = if (isMe && !isAi) Arrangement.End else Arrangement.Start
+        ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -418,7 +460,7 @@ fun ChatMessageRow(
                         }
                     }
                 },
-            contentAlignment = if (isMe) Alignment.CenterEnd else Alignment.CenterStart
+            contentAlignment = if (isMe && !isAi) Alignment.CenterEnd else Alignment.CenterStart
         ) {
             // Subtle reply indicator peeking out behind the bubble as swipe nears 64.dp
             if (swipeOffsetX.value > 4f) {
@@ -487,7 +529,7 @@ fun ChatMessageRow(
                 tonalElevation = if (isMe) 2.dp else 1.dp,
                 shadowElevation = shadowElev,
                 modifier = Modifier
-                    .widthIn(max = 290.dp)
+                    .widthIn(max = 296.dp)
                     .graphicsLayer {
                         scaleX = slamScale.value
                         scaleY = slamScale.value
@@ -522,7 +564,13 @@ fun ChatMessageRow(
                         } else Modifier
                     )
                     .combinedClickable(
-                        onClick = { showActionBar = !showActionBar },
+                        onClick = {
+                            if (copyText.isNotBlank()) {
+                                showCopyMenu = true
+                            } else {
+                                showActionBar = !showActionBar
+                            }
+                        },
                         onLongClick = { showActionBar = true },
                         onDoubleClick = { onReact("❤️") }
                     )
@@ -922,36 +970,55 @@ fun ChatMessageRow(
                             style = MaterialTheme.typography.labelSmall,
                             color = fgColor.copy(alpha = 0.68f)
                         )
-                        if (isMe) {
-                            when (message.deliveryStatus) {
-                                DeliveryStatus.SENDING -> Icon(
+                        if (isMe && !isAi) {
+                            when {
+                                message.sendFailed || message.deliveryStatus == DeliveryStatus.QUEUED -> Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(enabled = onRetrySend != null) { onRetrySend?.invoke() }
+                                        .testTag("retry_send_${message.id}")
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.ErrorOutline,
+                                        contentDescription = "Send failed, tap to retry",
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    if (message.sendFailed) {
+                                        Text(
+                                            text = "Retry",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                }
+                                message.deliveryStatus == DeliveryStatus.SENDING -> Icon(
                                     Icons.Rounded.Schedule,
                                     contentDescription = "Sending",
                                     tint = fgColor.copy(alpha = 0.62f),
                                     modifier = Modifier.size(13.dp)
                                 )
-                                DeliveryStatus.QUEUED -> Icon(
-                                    Icons.Rounded.ErrorOutline,
-                                    contentDescription = "Pending retry",
-                                    tint = palette.sparkColor,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                                DeliveryStatus.SENT -> Icon(
+                                message.deliveryStatus == DeliveryStatus.SENT -> Icon(
                                     Icons.Rounded.Done,
                                     contentDescription = "Sent",
                                     tint = fgColor.copy(alpha = 0.65f),
                                     modifier = Modifier.size(14.dp)
                                 )
-                                DeliveryStatus.DELIVERED -> Icon(
+                                message.deliveryStatus == DeliveryStatus.DELIVERED -> Icon(
                                     Icons.Rounded.DoneAll,
                                     contentDescription = "Delivered",
                                     tint = fgColor.copy(alpha = 0.68f),
                                     modifier = Modifier.size(15.dp)
                                 )
-                                DeliveryStatus.READ -> Icon(
+                                message.deliveryStatus == DeliveryStatus.READ -> Icon(
                                     Icons.Rounded.DoneAll,
                                     contentDescription = "Read",
-                                    tint = Color(0xFF38BDF8),
+                                    tint = READ_TICK_BLUE,
                                     modifier = Modifier.size(15.dp)
                                 )
                             }
@@ -978,7 +1045,48 @@ fun ChatMessageRow(
                         .offset(x = if (isMe) (-5).dp else 5.dp, y = (-5).dp)
                 )
             }
+
+            // Sleek compact tap-to-copy menu anchored to this message bubble
+            DropdownMenu(
+                expanded = showCopyMenu && copyText.isNotBlank(),
+                onDismissRequest = { showCopyMenu = false },
+                shape = RoundedCornerShape(14.dp),
+                containerColor = if (palette.id.isDark) Color(0xFF1F2233) else Color(0xFFFFFFFF),
+                border = BorderStroke(1.dp, palette.borderColor.copy(alpha = 0.55f)),
+                tonalElevation = 4.dp,
+                shadowElevation = 6.dp,
+                modifier = Modifier.testTag("message_copy_menu_${message.id}")
+            ) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = "Copy",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (palette.id.isDark) Color(0xFFF4F6FF) else Color(0xFF1B1E2E)
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.ContentCopy,
+                            contentDescription = "Copy message",
+                            tint = if (palette.id.isDark) palette.sparkColor else palette.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    onClick = {
+                        showCopyMenu = false
+                        runCatching {
+                            val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cb?.setPrimaryClip(ClipData.newPlainText("FunChat message", copyText))
+                        }
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.testTag("message_copy_item_${message.id}")
+                )
             }
+            }
+        }
         }
 
         // Reaction pills row
@@ -1081,6 +1189,33 @@ fun ChatMessageRow(
 }
 
 @Composable
+fun DateDividerPill(label: String, modifier: Modifier = Modifier) {
+    val palette = LocalFunPalette.current
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = DATE_DIVIDER_SHAPE,
+            color = if (palette.id.isDark) Color.Black.copy(alpha = 0.48f) else Color.White.copy(alpha = 0.88f),
+            contentColor = if (palette.id.isDark) Color(0xFFE6E9F5) else Color(0xFF2B2D3A),
+            border = BorderStroke(0.6.dp, palette.borderColor.copy(alpha = 0.4f))
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.2.sp
+                ),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+            )
+        }
+    }
+}
+
+@Composable
 private fun SystemBannerChip(text: String, modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
@@ -1089,7 +1224,7 @@ private fun SystemBannerChip(text: String, modifier: Modifier = Modifier) {
         contentAlignment = Alignment.Center
     ) {
         Surface(
-            shape = RoundedCornerShape(16.dp),
+            shape = DATE_DIVIDER_SHAPE,
             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
             contentColor = MaterialTheme.colorScheme.onSurface,
             border = BorderStroke(1.dp, LocalFunPalette.current.borderColor.copy(alpha = 0.45f))
@@ -1722,6 +1857,11 @@ private fun LivePollCardContent(
         }
     }
 }
+
+private val FOLLOWUP_GROUP_SHAPE = RoundedCornerShape(16.dp)
+private val HEADER_PILL_SHAPE = RoundedCornerShape(10.dp)
+private val DATE_DIVIDER_SHAPE = RoundedCornerShape(14.dp)
+private val READ_TICK_BLUE = Color(0xFF38BDF8)
 
 private val clockFormat = ThreadLocal.withInitial {
     SimpleDateFormat("h:mm a", Locale.getDefault())

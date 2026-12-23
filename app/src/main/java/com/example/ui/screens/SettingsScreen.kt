@@ -81,6 +81,7 @@ import com.example.model.AiProvider
 import com.example.model.AppSettings
 import com.example.model.AutoClearOption
 import com.example.model.LiveRoomConfig
+import com.example.model.ScrollSmoothnessMode
 import com.example.ui.theme.LocalFunPalette
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -102,6 +103,7 @@ fun SettingsScreen(
     onSaveGroqModelId: (String) -> Unit = {},
     onSoundEnabledChanged: (Boolean) -> Unit,
     onAutoClearChanged: (AutoClearOption) -> Unit,
+    onSelectScrollSmoothness: (ScrollSmoothnessMode) -> Unit = {},
     onSetPin: (String) -> Unit,
     onDisablePin: () -> Unit,
     onExportBackup: suspend (String) -> Result<String> = { Result.failure(IllegalStateException("Backup unavailable")) },
@@ -534,6 +536,26 @@ fun SettingsScreen(
                                 selected = settings.autoClear == opt,
                                 onClick = { onAutoClearChanged(opt) },
                                 label = { Text(opt.label) }
+                            )
+                        }
+                    }
+
+                    Text("Scroll Smoothness Mode", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        settings.scrollSmoothness.subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        ScrollSmoothnessMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = settings.scrollSmoothness == mode,
+                                onClick = { onSelectScrollSmoothness(mode) },
+                                label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.testTag("scroll_smoothness_${mode.name.lowercase()}")
                             )
                         }
                     }

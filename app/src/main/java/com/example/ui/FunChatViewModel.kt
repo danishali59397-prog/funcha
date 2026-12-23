@@ -47,6 +47,8 @@ import com.example.model.DeliveryStatus
 import com.example.model.EmojiGuessState
 import com.example.model.GiftState
 import com.example.model.RpsState
+import com.example.model.ChatListEntry
+import com.example.model.ScrollSmoothnessMode
 import com.example.model.StickerState
 import com.example.model.TruthDareCardState
 import com.example.model.VibeNoteEntry
@@ -68,8 +70,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 import javax.crypto.spec.SecretKeySpec
 import kotlin.random.Random
@@ -83,6 +91,7 @@ data class PinnedMemoryEntry(
 data class FunChatUiState(
     val chats: List<ChatThread> = emptyList(),
     val messagesByChat: Map<String, List<ChatMessage>> = emptyMap(),
+    val chatEntriesByChat: Map<String, List<ChatListEntry>> = emptyMap(),
     val activeChatId: String? = null,
     val searchQuery: String = "",
     val settings: AppSettings = AppSettings(),
@@ -120,6 +129,9 @@ data class FunChatUiState(
 
     val activeMessages: List<ChatMessage>
         get() = activeChatId?.let { messagesByChat[it] } ?: emptyList()
+
+    val activeChatEntries: List<ChatListEntry>
+        get() = activeChatId?.let { chatEntriesByChat[it] } ?: emptyList()
 
     val activeReplyTarget: ChatMessage?
         get() = activeChatId?.let { replyTargetByChat[it] }
@@ -191,8 +203,21 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // Synchronously read the single stable user ID & display name BEFORE frame 0
+    private val initialStableUserId: String = FunChatStore.getOrCreateStableUserIdSync(app.applicationContext)
+    private val initialStableDisplayName: String = FunChatStore.getMyDisplayNameSync(app.applicationContext)
+
     private val _uiState = MutableStateFlow(
-        FunChatUiState(isLocked = FunChatStore.isAppLockEnabledSync(app.applicationContext))
+        FunChatUiState(
+            isLocked = FunChatStore.isAppLockEnabledSync(app.applicationContext),
+            settings = AppSettings(
+                myFunChatId = initialStableUserId,
+                roomConfig = LiveRoomConfig(
+                    databaseUrl = AppConfig.DEFAULT_FIREBASE_RTDB_URL,
+                    displayName = initialStableDisplayName
+                )
+            )
+        )
     )
     val uiState: StateFlow<FunChatUiState> = _uiState.asStateFlow()
 
@@ -208,10 +233,22 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
     private val roomKeys = mutableMapOf<String, SecretKeySpec>()
     private val roomEtags = mutableMapOf<String, String?>()
     private val envelopeFingerprintsByChat = mutableMapOf<String, Map<String, String>>()
+    private val heldAiFirstSeenMsByChat = mutableMapOf<String, MutableMap<String, Long>>()
+    private val aiMutexByChat = mutableMapOf<String, Mutex>()
     private val friendTypingLastSeenMsByChat = mutableMapOf<String, Long>()
     private var inboxEtag: String? = null
     private var lastInboxPollMs: Long = 0L
     private val dryStreaksByChat = mutableMapOf<String, Int>()
+    private var localClientSeq: Long = System.currentTimeMillis()
+
+    private fun aiMutexFor(chatId: String): Mutex = synchronized(aiMutexByChat) {
+        aiMutexByChat.getOrPut(chatId) { Mutex() }
+    }
+
+    private fun nextClientSeq(): Long = synchronized(this) {
+        localClientSeq += 1L
+        localClientSeq
+    }
 
     private val deviceTag: String by lazy {
         val raw = runCatching {
@@ -238,10 +275,17 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 if (msg.kind == MessageKind.VIBE_BOMB) seenVibeIds.add(msg.id)
             }
+            val orderedMap = withContext(Dispatchers.Default) {
+                loaded.messagesByChat.mapValues { (_, list) -> sortWithCausality(list) }
+            }
+            val precomputedEntries = withContext(Dispatchers.Default) {
+                buildEntriesMap(orderedMap, loaded.settings.myFunChatId, loaded.settings.roomConfig.displayName)
+            }
             _uiState.update {
                 it.copy(
                     chats = loaded.chats,
-                    messagesByChat = loaded.messagesByChat,
+                    messagesByChat = orderedMap,
+                    chatEntriesByChat = precomputedEntries,
                     settings = loaded.settings,
                     isLoaded = true,
                     isLocked = loaded.settings.pinEnabled && loaded.settings.pinHash.isNotBlank()
@@ -581,9 +625,12 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
             text = intro
         )
         _uiState.update { state ->
+            val myId = state.settings.myFunChatId.ifBlank { initialStableUserId }
+            val myName = state.settings.roomConfig.displayName
             state.copy(
                 chats = listOf(thread) + state.chats,
-                messagesByChat = state.messagesByChat + (thread.id to listOf(sysMsg))
+                messagesByChat = state.messagesByChat + (thread.id to listOf(sysMsg)),
+                chatEntriesByChat = state.chatEntriesByChat + (thread.id to buildChatListEntries(listOf(sysMsg), myId, myName))
             )
         }
         persistAll()
@@ -614,6 +661,7 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         _uiState.update { state ->
             state.copy(
                 messagesByChat = state.messagesByChat + (chatId to emptyList()),
+                chatEntriesByChat = state.chatEntriesByChat + (chatId to emptyList()),
                 replyTargetByChat = state.replyTargetByChat - chatId
             )
         }
@@ -628,11 +676,13 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         roomKeys.remove(chatId)
+        heldAiFirstSeenMsByChat.remove(chatId)
         dryStreaksByChat.remove(chatId)
         _uiState.update { state ->
             state.copy(
                 chats = state.chats.filterNot { it.id == chatId },
                 messagesByChat = state.messagesByChat - chatId,
+                chatEntriesByChat = state.chatEntriesByChat - chatId,
                 replyTargetByChat = state.replyTargetByChat - chatId,
                 syncStatusByChat = state.syncStatusByChat - chatId,
                 syncOnlineByChat = state.syncOnlineByChat - chatId,
@@ -787,39 +837,36 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         clearReplySuggestions(chat.id)
 
         val replyTarget = _uiState.value.replyTargetByChat[chat.id]
-        val isReplyingToAi = replyTarget?.sender == MessageSender.AI
+        val isReplyingToAi = replyTarget?.let {
+            it.sender == MessageSender.AI || it.kind == MessageKind.AI_REPLY || it.senderId.equals("funchat_ai", ignoreCase = true)
+        } ?: false
         val shouldTriggerAi = chat.type == ChatType.SOLO_AI ||
             containsExplicitAiMention(text) ||
             isReplyingToAi
 
-        // Trigger Groq/Gemini @AI for: (a) Solo @AI chat, (b) explicit @AI mention (including quoting a friend!), or (c) reply/quote to an AI message
-        if (shouldTriggerAi) {
-            val cleanPrompt = stripAiMention(text)
-            val myId = myRealId()
-            val myRealName = myDisplayNameFor(chat)
-            val friendDisplayName = if (chat.type == ChatType.SOLO_AI) "Friend" else sanitizeRealName(chat.name, fallback = "Friend")
-            // Resolve quoted message directly from original message object by ID
-            val originalQuoted = replyTarget?.id?.let { qId ->
-                _uiState.value.messagesByChat[chat.id]?.firstOrNull { it.id == qId }
-            } ?: replyTarget
-            val quotedText = originalQuoted?.text.orEmpty()
-            val quotedId = originalQuoted?.id
-            val quotedSenderId = originalQuoted?.senderId.orEmpty()
-            val quotedIsAi = originalQuoted?.let {
-                it.sender == MessageSender.AI || it.kind == MessageKind.AI_REPLY || it.senderId == "funchat_ai"
-            } ?: false
-            val quotedIsMe = originalQuoted != null && !quotedIsAi && (
-                (quotedSenderId.isNotBlank() && myId.isNotBlank() && quotedSenderId.equals(myId, ignoreCase = true)) ||
-                    (quotedSenderId.isBlank() && originalQuoted.sender == MessageSender.ME)
-                )
-            val quotedSender = when {
-                originalQuoted == null -> ""
-                quotedIsAi -> "@AI"
-                quotedIsMe -> sanitizeRealName(originalQuoted.senderName, fallback = myRealName)
-                else -> sanitizeRealName(originalQuoted.senderName, fallback = friendDisplayName)
-            }
-            // Snapshot prior 12-15 history BEFORE appending this user question so it isn't duplicated
-            val priorHistory = buildAiContextMessages(
+        val myId = myRealId()
+        val myRealName = myDisplayNameFor(chat)
+        val friendDisplayName = if (chat.type == ChatType.SOLO_AI) "Friend" else sanitizeRealName(chat.name, fallback = "Friend")
+        val originalQuoted = replyTarget?.id?.let { qId ->
+            _uiState.value.messagesByChat[chat.id]?.firstOrNull { it.id == qId }
+        } ?: replyTarget
+        val quotedText = originalQuoted?.text.orEmpty()
+        val quotedId = originalQuoted?.id
+        val quotedSenderId = originalQuoted?.senderId.orEmpty()
+        val quotedIsAi = originalQuoted?.let {
+            it.sender == MessageSender.AI || it.kind == MessageKind.AI_REPLY || it.senderId.equals("funchat_ai", ignoreCase = true)
+        } ?: false
+        val quotedIsMe = originalQuoted != null && !quotedIsAi && isMessageFromMe(originalQuoted, myId, myRealName)
+        val quotedSender = when {
+            originalQuoted == null -> ""
+            quotedIsAi -> "@AI"
+            quotedIsMe -> sanitizeRealName(originalQuoted.senderName, fallback = myRealName)
+            else -> sanitizeRealName(originalQuoted.senderName, fallback = friendDisplayName)
+        }
+
+        // Snapshot prior 20-message history BEFORE appending this user question so it isn't duplicated
+        val priorHistory = if (shouldTriggerAi) {
+            buildAiContextMessages(
                 chatId = chat.id,
                 quotedMessageId = quotedId,
                 quotedMessageText = quotedText,
@@ -827,40 +874,136 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                 quotedSenderId = quotedSenderId,
                 quotedIsAi = quotedIsAi
             )
-            appendUserMessage(chat.id, text, effect, unlockAtMs)
-            _uiState.update { it.copy(selectedEffect = MessageEffect.NORMAL, replyTargetByChat = it.replyTargetByChat - chat.id) }
-            summonAiInChat(
-                chatId = chat.id,
-                prompt = cleanPrompt,
-                quotedMessage = quotedText,
-                quotedMessageId = quotedId,
-                quotedSenderName = quotedSender,
-                quotedSenderId = quotedSenderId,
-                quotedIsAi = quotedIsAi,
-                userName = myRealName,
-                friendName = friendDisplayName,
-                precomputedContext = priorHistory
-            )
-            return
-        }
+        } else emptyList()
 
-        appendUserMessage(chat.id, text, effect, unlockAtMs)
+        // Monotonic push key & optimistic timestamp so user message ALWAYS stays strictly ordered
+        val existingMsgs = _uiState.value.messagesByChat[chat.id].orEmpty()
+        val maxExistingTs = existingMsgs.maxOfOrNull { it.effectiveTimestamp } ?: 0L
+        val optimisticTs = maxOf(System.currentTimeMillis(), maxExistingTs + 1L)
+        val userPushKey = RoomCrypto.generateFirebasePushKey(optimisticTs)
+        val isLive = chat.isLiveRoom
+
+        val userMsg = ChatMessage(
+            id = userPushKey,
+            firebaseKey = userPushKey,
+            sender = MessageSender.ME,
+            senderName = myRealName,
+            senderId = myId,
+            text = text,
+            timestamp = optimisticTs,
+            clientSeq = nextClientSeq(),
+            timestampPending = isLive,
+            effect = effect,
+            unlockAtMs = unlockAtMs,
+            replyToId = replyTarget?.id,
+            replyPreview = replyTarget?.text?.take(48),
+            deliveryStatus = if (isLive) DeliveryStatus.SENDING else DeliveryStatus.SENT,
+            sendFailed = false
+        )
+
+        // Step A (optimistic UI frame): show right-side bubble immediately with clock icon
+        insertLocalMessage(chat.id, userMsg, xpGain = 8, isMessage = true)
         _uiState.update { it.copy(selectedEffect = MessageEffect.NORMAL, replyTargetByChat = it.replyTargetByChat - chat.id) }
 
-        // Local per-chat Anti-Boredom Radar
-        if (FunPacks.isDryReply(text)) {
-            val count = (dryStreaksByChat[chat.id] ?: 0) + 1
-            dryStreaksByChat[chat.id] = count
-            if (count >= 2) {
-                _uiState.update { it.copy(boredomAlertChatIds = it.boredomAlertChatIds + chat.id) }
+        // Local per-chat Anti-Boredom Radar (for non-AI human messages)
+        if (!shouldTriggerAi) {
+            if (FunPacks.isDryReply(text)) {
+                val count = (dryStreaksByChat[chat.id] ?: 0) + 1
+                dryStreaksByChat[chat.id] = count
+                if (count >= 2) {
+                    _uiState.update { it.copy(boredomAlertChatIds = it.boredomAlertChatIds + chat.id) }
+                }
+            } else {
+                dryStreaksByChat[chat.id] = 0
+                _uiState.update { it.copy(boredomAlertChatIds = it.boredomAlertChatIds - chat.id) }
             }
-        } else {
-            dryStreaksByChat[chat.id] = 0
-            _uiState.update { it.copy(boredomAlertChatIds = it.boredomAlertChatIds - chat.id) }
         }
 
-        if (chat.type == ChatType.DEMO_BOT) {
+        // Strict sequential pipeline on Dispatchers.IO:
+        // Step A: Await Firebase write + server timestamp -> Step B: Call @AI -> Step C: Write @AI reply after parent
+        val cleanPrompt = if (shouldTriggerAi) stripAiMention(text) else ""
+        if (isLive) {
+            viewModelScope.launch(Dispatchers.IO + safeHandler) {
+                val pushResult = pushIfLiveWithServerTs(chat.id, userMsg)
+                if (pushResult == null) {
+                    // Keep failed message visible with tap-to-retry instead of silently losing it or racing @AI
+                    markMessageFailed(chat.id, userMsg.id)
+                    return@launch
+                }
+                val confirmedParentTs = maxOf(pushResult, optimisticTs)
+                confirmLocalMessageServerTs(chat.id, userMsg.id, pushResult)
+
+                if (shouldTriggerAi) {
+                    summonAiSequential(
+                        chatId = chat.id,
+                        prompt = cleanPrompt,
+                        parentMessageId = userMsg.id,
+                        parentConfirmedTs = confirmedParentTs,
+                        quotedMessage = quotedText,
+                        quotedMessageId = quotedId,
+                        quotedSenderName = quotedSender,
+                        quotedSenderId = quotedSenderId,
+                        quotedIsAi = quotedIsAi,
+                        userName = myRealName,
+                        friendName = friendDisplayName,
+                        precomputedContext = priorHistory
+                    )
+                }
+            }
+        } else if (shouldTriggerAi) {
+            viewModelScope.launch(Dispatchers.IO + safeHandler) {
+                summonAiSequential(
+                    chatId = chat.id,
+                    prompt = cleanPrompt,
+                    parentMessageId = userMsg.id,
+                    parentConfirmedTs = optimisticTs,
+                    quotedMessage = quotedText,
+                    quotedMessageId = quotedId,
+                    quotedSenderName = quotedSender,
+                    quotedSenderId = quotedSenderId,
+                    quotedIsAi = quotedIsAi,
+                    userName = myRealName,
+                    friendName = friendDisplayName,
+                    precomputedContext = priorHistory
+                )
+            }
+        } else if (chat.type == ChatType.DEMO_BOT) {
             triggerDemoBotReply(chat.id, text)
+        }
+    }
+
+    fun retryFailedMessage(chatId: String, msgId: String) {
+        val chat = _uiState.value.chats.firstOrNull { it.id == chatId } ?: return
+        val failed = _uiState.value.messagesByChat[chatId]?.firstOrNull { it.id == msgId } ?: return
+        if (!chat.isLiveRoom) return
+        val retryingMsg = failed.copy(
+            deliveryStatus = DeliveryStatus.SENDING,
+            sendFailed = false,
+            timestampPending = true
+        )
+        _uiState.update { state ->
+            val updated = state.messagesByChat[chatId].orEmpty().map {
+                if (it.id == msgId) retryingMsg else it
+            }
+            val nextMap = state.messagesByChat + (chatId to updated)
+            state.copy(
+                messagesByChat = nextMap,
+                chatEntriesByChat = state.chatEntriesByChat + (
+                    chatId to buildChatListEntries(
+                        updated,
+                        state.settings.myFunChatId,
+                        state.settings.roomConfig.displayName
+                    )
+                )
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO + safeHandler) {
+            val serverTs = pushIfLiveWithServerTs(chatId, retryingMsg)
+            if (serverTs == null) {
+                markMessageFailed(chatId, msgId)
+            } else {
+                confirmLocalMessageServerTs(chatId, msgId, serverTs)
+            }
         }
     }
 
@@ -980,9 +1123,11 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         summonAiInChat(chatId, prompt)
     }
 
-    private fun summonAiInChat(
+    private suspend fun summonAiSequential(
         chatId: String,
         prompt: String,
+        parentMessageId: String? = null,
+        parentConfirmedTs: Long = 0L,
         quotedMessage: String = "",
         quotedMessageId: String? = null,
         quotedSenderName: String = "",
@@ -992,24 +1137,25 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         friendName: String = "Friend",
         precomputedContext: List<AiWingmanClient.ContextMessage>? = null
     ) {
-        val settings = _uiState.value.settings
-        val chat = _uiState.value.chats.firstOrNull { it.id == chatId }
-        val myId = myRealId()
-        val resolvedUser = sanitizeRealName(userName, fallback = if (chat != null) myDisplayNameFor(chat) else fallbackSelfName())
-        val resolvedFriend = sanitizeRealName(
-            friendName,
-            fallback = if (chat == null || chat.type == ChatType.SOLO_AI) "Friend" else sanitizeRealName(chat.name, fallback = "Friend")
-        )
-        val ctxMessages = precomputedContext ?: buildAiContextMessages(
-            chatId = chatId,
-            quotedMessageId = quotedMessageId,
-            quotedMessageText = quotedMessage,
-            quotedSenderName = quotedSenderName,
-            quotedSenderId = quotedSenderId,
-            quotedIsAi = quotedIsAi
-        )
-        _uiState.update { it.copy(typingChatIds = it.typingChatIds + chatId) }
-        viewModelScope.launch(safeHandler) {
+        aiMutexFor(chatId).withLock {
+            val settings = _uiState.value.settings
+            val chat = _uiState.value.chats.firstOrNull { it.id == chatId }
+            val isLive = chat?.isLiveRoom == true
+            val myId = myRealId()
+            val resolvedUser = sanitizeRealName(userName, fallback = if (chat != null) myDisplayNameFor(chat) else fallbackSelfName())
+            val resolvedFriend = sanitizeRealName(
+                friendName,
+                fallback = if (chat == null || chat.type == ChatType.SOLO_AI) "Friend" else sanitizeRealName(chat.name, fallback = "Friend")
+            )
+            val ctxMessages = precomputedContext ?: buildAiContextMessages(
+                chatId = chatId,
+                quotedMessageId = quotedMessageId,
+                quotedMessageText = quotedMessage,
+                quotedSenderName = quotedSenderName,
+                quotedSenderId = quotedSenderId,
+                quotedIsAi = quotedIsAi
+            )
+            _uiState.update { it.copy(typingChatIds = it.typingChatIds + chatId) }
             val result = AiWingmanClient.generateReply(
                 prompt = prompt,
                 apiKey = settings.activeAiApiKey,
@@ -1025,18 +1171,66 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                 currentUserId = myId
             )
             val isError = result.isError
+            val maxExistingTs = _uiState.value.messagesByChat[chatId].orEmpty().maxOfOrNull { it.effectiveTimestamp } ?: 0L
+            val aiTs = maxOf(System.currentTimeMillis(), parentConfirmedTs + 1L, maxExistingTs + 1L)
+            val aiPushKey = RoomCrypto.generateFirebasePushKey(aiTs)
             val aiMsg = ChatMessage(
-                id = newId(),
+                id = aiPushKey,
+                firebaseKey = aiPushKey,
                 sender = if (isError) MessageSender.SYSTEM else MessageSender.AI,
                 senderName = "@AI",
                 senderId = if (isError) "" else "funchat_ai",
                 text = result.text,
+                timestamp = aiTs,
+                clientSeq = nextClientSeq(),
+                timestampPending = isLive && !isError,
                 kind = if (isError) MessageKind.TEXT else MessageKind.AI_REPLY,
+                replyToId = parentMessageId?.takeIf { it.isNotBlank() && !isError },
+                replyPreview = if (!isError && parentMessageId != null) {
+                    _uiState.value.messagesByChat[chatId]?.firstOrNull { it.id == parentMessageId }?.text?.take(48)
+                } else null,
                 aiPersona = null,
-                sentToLiveAi = result.sentToLiveApi
+                sentToLiveAi = result.sentToLiveApi,
+                deliveryStatus = if (isLive && !isError) DeliveryStatus.SENDING else DeliveryStatus.SENT
             )
             _uiState.update { it.copy(typingChatIds = it.typingChatIds - chatId) }
-            addAndPersist(chatId, aiMsg, xpGain = 0)
+            insertLocalMessage(chatId, aiMsg, xpGain = 0)
+            if (isLive && !isError) {
+                val aiServerTs = pushIfLiveWithServerTs(chatId, aiMsg)
+                if (aiServerTs == null) {
+                    markMessageFailed(chatId, aiMsg.id)
+                } else {
+                    confirmLocalMessageServerTs(chatId, aiMsg.id, maxOf(aiServerTs, parentConfirmedTs + 1L))
+                }
+            }
+        }
+    }
+
+    private fun summonAiInChat(
+        chatId: String,
+        prompt: String,
+        quotedMessage: String = "",
+        quotedMessageId: String? = null,
+        quotedSenderName: String = "",
+        quotedSenderId: String = "",
+        quotedIsAi: Boolean = false,
+        userName: String = "",
+        friendName: String = "Friend",
+        precomputedContext: List<AiWingmanClient.ContextMessage>? = null
+    ) {
+        viewModelScope.launch(Dispatchers.IO + safeHandler) {
+            summonAiSequential(
+                chatId = chatId,
+                prompt = prompt,
+                quotedMessage = quotedMessage,
+                quotedMessageId = quotedMessageId,
+                quotedSenderName = quotedSenderName,
+                quotedSenderId = quotedSenderId,
+                quotedIsAi = quotedIsAi,
+                userName = userName,
+                friendName = friendName,
+                precomputedContext = precomputedContext
+            )
         }
     }
 
@@ -1383,10 +1577,17 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
             restored.chats.forEach { chat ->
                 if (chat.isLiveRoom) deriveRoomKeyOrNull(chat.roomConfig)?.let { roomKeys[chat.id] = it }
             }
+            val orderedRestored = restored.messagesByChat.mapValues { (_, list) -> sortWithCausality(list) }
+            val restoredEntries = buildEntriesMap(
+                orderedRestored,
+                restored.settings.myFunChatId.ifBlank { initialStableUserId },
+                restored.settings.roomConfig.displayName
+            )
             _uiState.update {
                 it.copy(
                     chats = restored.chats,
-                    messagesByChat = restored.messagesByChat,
+                    messagesByChat = orderedRestored,
+                    chatEntriesByChat = restoredEntries,
                     settings = restored.settings,
                     activeChatId = null,
                     statusBanner = "Restored ${restored.chats.size} chats safely!"
@@ -1912,6 +2113,10 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         showBanner(if (key.isBlank()) "Groq API key cleared." else "Groq API key saved locally.")
     }
     fun setSoundEnabled(enabled: Boolean) = updateSettings { it.copy(soundEnabled = enabled) }
+    fun setScrollSmoothness(mode: ScrollSmoothnessMode) {
+        updateSettings { it.copy(scrollSmoothness = mode) }
+        showBanner("Scroll smoothness: ${mode.label}")
+    }
 
     fun setDefaultFirebaseUrl(url: String) {
         val clean = url.trim()
@@ -1949,7 +2154,14 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         val pruned = _uiState.value.messagesByChat.mapValues { (_, list) ->
             store.pruneExpired(list, option)
         }
-        _uiState.update { it.copy(messagesByChat = pruned) }
+        _uiState.update { st ->
+            val myId = st.settings.myFunChatId.ifBlank { initialStableUserId }
+            val myName = st.settings.roomConfig.displayName
+            st.copy(
+                messagesByChat = pruned,
+                chatEntriesByChat = buildEntriesMap(pruned, myId, myName)
+            )
+        }
         persistAll()
     }
 
@@ -1985,6 +2197,7 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                 FunChatUiState(
                     chats = listOf(solo),
                     messagesByChat = emptyMap,
+                    chatEntriesByChat = buildEntriesMap(emptyMap, freshId, ""),
                     activeChatId = null,
                     settings = freshSettings,
                     isLoaded = true,
@@ -2048,7 +2261,8 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                                         if (st.chats.any { it.roomConfig.roomId == ping.roomId }) st
                                         else st.copy(
                                             chats = st.chats + newThread,
-                                            messagesByChat = st.messagesByChat + (threadId to emptyList())
+                                            messagesByChat = st.messagesByChat + (threadId to emptyList()),
+                                            chatEntriesByChat = st.chatEntriesByChat + (threadId to emptyList())
                                         )
                                     }
                                     discoveredAny = true
@@ -2127,21 +2341,61 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                         val isChatCurrentlyOpen = _uiState.value.activeChatId == chat.id && appInForeground
                         val toAckDelivered = mutableListOf<String>()
                         val toAckRead = mutableListOf<String>()
-                        _uiState.update { state ->
-                            val existingList = state.messagesByChat[chat.id].orEmpty()
-                            val mergedBase = if (pulled.messages.isEmpty()) existingList else mergeMessages(existingList, pulled.messages)
-                            val merged = if (pulled.statusUpdates.isEmpty()) {
-                                mergedBase
+                        val myIdForAlign = _uiState.value.settings.myFunChatId.ifBlank { initialStableUserId }
+                        val myNameForAlign = _uiState.value.settings.roomConfig.displayName
+                        val existingSnapshot = _uiState.value.messagesByChat[chat.id].orEmpty()
+                        // Compute atomic batch merge + causality guard + WhatsApp grouping on Dispatchers.Default
+                        val batchResult = withContext(Dispatchers.Default) {
+                            val nowPull = System.currentTimeMillis()
+                            val heldMap = heldAiFirstSeenMsByChat.getOrPut(chat.id) { mutableMapOf() }
+                            val mergedRaw = if (pulled.messages.isEmpty()) existingSnapshot else mergeMessages(existingSnapshot, pulled.messages)
+                            val withServerTs = if (pulled.statusUpdates.isEmpty() && pulled.serverTimestampUpdates.isEmpty()) {
+                                mergedRaw
                             } else {
-                                mergedBase.map { msg ->
+                                mergedRaw.map { msg ->
                                     val remoteStatus = pulled.statusUpdates[msg.id]
-                                    if (remoteStatus != null && remoteStatus.rank > msg.deliveryStatus.rank) {
-                                        msg.copy(deliveryStatus = remoteStatus)
+                                    val remoteServerTs = pulled.serverTimestampUpdates[msg.id]
+                                    val nextStatus = if (remoteStatus != null && remoteStatus.rank > msg.deliveryStatus.rank) {
+                                        remoteStatus
+                                    } else msg.deliveryStatus
+                                    val nextServerTs = if (remoteServerTs != null && remoteServerTs > 0L) remoteServerTs else msg.serverTimestamp
+                                    val nextTs = if (remoteServerTs != null && remoteServerTs > 0L) remoteServerTs else msg.timestamp
+                                    val nextPending = if (remoteServerTs != null && remoteServerTs > 0L) false else msg.timestampPending
+                                    if (nextStatus != msg.deliveryStatus || nextServerTs != msg.serverTimestamp || nextPending != msg.timestampPending) {
+                                        msg.copy(
+                                            deliveryStatus = nextStatus,
+                                            serverTimestamp = nextServerTs,
+                                            timestamp = nextTs,
+                                            timestampPending = nextPending,
+                                            sendFailed = false
+                                        )
                                     } else msg
                                 }
                             }
-                            merged.forEach { msg ->
-                                if (msg.sender == MessageSender.FRIEND) {
+                            // Causality buffer: hold an incoming @AI reply briefly (up to 1.5s) if its parent hasn't arrived yet
+                            val presentIds = withServerTs.mapTo(HashSet(withServerTs.size * 2)) { it.id }
+                            val visibleList = withServerTs.filter { msg ->
+                                val isAiMsg = isAiMessage(msg)
+                                val parentId = msg.replyToId
+                                if (!isAiMsg || parentId.isNullOrBlank() || parentId in presentIds || !msg.id.startsWith("-")) {
+                                    // Keep non-AI, already-matched parents, or local optimistic messages immediately
+                                    if (isAiMsg && !parentId.isNullOrBlank() && parentId !in presentIds && msg.id !in existingSnapshot.map { it.id }) {
+                                        val firstSeen = heldMap.getOrPut(msg.id) { nowPull }
+                                        nowPull - firstSeen >= 1_500L
+                                    } else {
+                                        heldMap.remove(msg.id)
+                                        true
+                                    }
+                                } else {
+                                    val firstSeen = heldMap.getOrPut(msg.id) { nowPull }
+                                    nowPull - firstSeen >= 1_500L
+                                }
+                            }
+                            val ordered = sortWithCausality(visibleList)
+                            ordered.forEach { msg ->
+                                val isAiMsg = isAiMessage(msg)
+                                val isMeMsg = !isAiMsg && isMessageFromMe(msg, myIdForAlign, myNameForAlign)
+                                if (!isAiMsg && !isMeMsg) {
                                     if (isChatCurrentlyOpen && msg.deliveryStatus.rank < DeliveryStatus.READ.rank) {
                                         toAckRead.add(msg.id)
                                     } else if (msg.deliveryStatus.rank < DeliveryStatus.DELIVERED.rank) {
@@ -2149,12 +2403,12 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                                     }
                                 }
                             }
-                            val finalMerged = if (toAckRead.isEmpty() && toAckDelivered.isEmpty()) {
-                                merged
+                            val readSet = toAckRead.toHashSet()
+                            val delivSet = toAckDelivered.toHashSet()
+                            val finalMerged = if (readSet.isEmpty() && delivSet.isEmpty()) {
+                                ordered
                             } else {
-                                val readSet = toAckRead.toHashSet()
-                                val delivSet = toAckDelivered.toHashSet()
-                                merged.map { msg ->
+                                ordered.map { msg ->
                                     when {
                                         msg.id in readSet -> msg.copy(deliveryStatus = DeliveryStatus.READ)
                                         msg.id in delivSet -> msg.copy(deliveryStatus = DeliveryStatus.DELIVERED)
@@ -2162,9 +2416,15 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                                     }
                                 }
                             }
-                            val newItems = finalMerged.size - existingList.size
+                            val entries = buildChatListEntries(finalMerged, myIdForAlign, myNameForAlign)
+                            Pair(finalMerged, entries)
+                        }
+                        val (finalMerged, precomputedEntries) = batchResult
+                        _uiState.update { state ->
+                            val prevSize = state.messagesByChat[chat.id]?.size ?: 0
+                            val newItems = (finalMerged.size - prevSize).coerceAtLeast(0)
                             val unreadBump = if (state.activeChatId != chat.id && newItems > 0 && !chat.isMuted) newItems else 0
-                            val lastTs = finalMerged.lastOrNull()?.timestamp ?: chat.lastActivityAt
+                            val lastTs = finalMerged.lastOrNull()?.effectiveTimestamp ?: chat.lastActivityAt
                             val nextFriendTyping = if (pulled.friendTyping) {
                                 state.friendTypingChatIds + chat.id
                             } else {
@@ -2179,6 +2439,7 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                                     ) else c
                                 },
                                 messagesByChat = state.messagesByChat + (chat.id to finalMerged),
+                                chatEntriesByChat = state.chatEntriesByChat + (chat.id to precomputedEntries),
                                 friendTypingChatIds = nextFriendTyping,
                                 remoteVibeNotesByChat = state.remoteVibeNotesByChat + (
                                     chat.id to pulled.vibeNotes.map { rv ->
@@ -2237,10 +2498,15 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         if (idsToMark.isEmpty()) return
         val idSet = idsToMark.toHashSet()
         _uiState.update { state ->
+            val myId = state.settings.myFunChatId.ifBlank { initialStableUserId }
+            val myName = state.settings.roomConfig.displayName
             val updated = state.messagesByChat[chatId].orEmpty().map { m ->
                 if (m.id in idSet) m.copy(deliveryStatus = DeliveryStatus.READ) else m
             }
-            state.copy(messagesByChat = state.messagesByChat + (chatId to updated))
+            state.copy(
+                messagesByChat = state.messagesByChat + (chatId to updated),
+                chatEntriesByChat = state.chatEntriesByChat + (chatId to buildChatListEntries(updated, myId, myName))
+            )
         }
         persistAll()
         viewModelScope.launch(Dispatchers.IO + safeHandler) {
@@ -2250,6 +2516,168 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun isAiMessage(msg: ChatMessage): Boolean =
+        msg.sender == MessageSender.AI ||
+            msg.kind == MessageKind.AI_REPLY ||
+            msg.senderId.equals("funchat_ai", ignoreCase = true) ||
+            msg.senderId.equals("AI", ignoreCase = true)
+
+    private fun isMessageFromMe(msg: ChatMessage, myId: String, myDisplayName: String): Boolean {
+        if (isAiMessage(msg) || msg.sender == MessageSender.SYSTEM) return false
+        val cleanMyId = myId.trim()
+        val msgSid = msg.senderId.trim()
+        if (cleanMyId.isNotBlank() && msgSid.isNotBlank()) {
+            return msgSid.equals(cleanMyId, ignoreCase = true)
+        }
+        val cleanMyName = myDisplayName.trim()
+        val msgName = msg.senderName.trim()
+        if (cleanMyName.isNotBlank() && !cleanMyName.equals("You", ignoreCase = true) && msgName.isNotBlank()) {
+            if (msgName.equals(cleanMyName, ignoreCase = true)) return true
+        }
+        return msg.sender == MessageSender.ME
+    }
+
+    /**
+     * Deterministic comparator + causality guard:
+     * Orders strictly by authoritative server timestamp (falling back to local pending timestamp),
+     * then Firebase pushKey/id, then clientSeq; and ensures an @AI reply never sits BEFORE
+     * the human message it replies to in the same list.
+     */
+    private fun sortWithCausality(messages: List<ChatMessage>): List<ChatMessage> {
+        if (messages.size <= 1) return messages
+        val baseSorted = messages.sortedWith(
+            compareBy<ChatMessage> { it.effectiveTimestamp }
+                .thenBy { it.firebaseKey.ifBlank { it.id } }
+                .thenBy { it.clientSeq }
+        ).toMutableList()
+        val indexById = HashMap<String, Int>(baseSorted.size * 2)
+        baseSorted.forEachIndexed { i, m -> indexById[m.id] = i }
+        var moved = false
+        for (pass in 0..1) {
+            var i = 0
+            while (i < baseSorted.size) {
+                val msg = baseSorted[i]
+                val parentId = msg.replyToId
+                if (isAiMessage(msg) && !parentId.isNullOrBlank()) {
+                    val parentIdx = indexById[parentId]
+                    if (parentIdx != null && parentIdx > i) {
+                        baseSorted.removeAt(i)
+                        val insertAt = parentIdx.coerceAtMost(baseSorted.size)
+                        baseSorted.add(insertAt, msg)
+                        indexById.clear()
+                        baseSorted.forEachIndexed { idx, m -> indexById[m.id] = idx }
+                        moved = true
+                        continue
+                    }
+                }
+                i++
+            }
+            if (!moved) break
+        }
+        return baseSorted
+    }
+
+    private fun buildEntriesMap(
+        messagesByChat: Map<String, List<ChatMessage>>,
+        myId: String,
+        myDisplayName: String
+    ): Map<String, List<ChatListEntry>> = messagesByChat.mapValues { (_, list) ->
+        buildChatListEntries(list, myId, myDisplayName)
+    }
+
+    private fun buildChatListEntries(
+        orderedMessages: List<ChatMessage>,
+        myId: String,
+        myDisplayName: String
+    ): List<ChatListEntry> {
+        if (orderedMessages.isEmpty()) return emptyList()
+        val out = ArrayList<ChatListEntry>(orderedMessages.size + 6)
+        val cal = Calendar.getInstance()
+        val todayCal = Calendar.getInstance()
+        val todayYear = todayCal.get(Calendar.YEAR)
+        val todayDay = todayCal.get(Calendar.DAY_OF_YEAR)
+        val yesterdayCal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1) }
+        val yestYear = yesterdayCal.get(Calendar.YEAR)
+        val yestDay = yesterdayCal.get(Calendar.DAY_OF_YEAR)
+
+        fun dayBucket(ts: Long): String {
+            cal.timeInMillis = ts
+            return "${cal.get(Calendar.YEAR)}-${cal.get(Calendar.DAY_OF_YEAR)}"
+        }
+
+        fun dateLabel(ts: Long): String {
+            cal.timeInMillis = ts
+            val yr = cal.get(Calendar.YEAR)
+            val dy = cal.get(Calendar.DAY_OF_YEAR)
+            return when {
+                yr == todayYear && dy == todayDay -> "Today"
+                yr == yestYear && dy == yestDay -> "Yesterday"
+                else -> dateDividerFormat.get()?.format(Date(ts)) ?: ""
+            }
+        }
+
+        fun senderGroupKey(m: ChatMessage, isAi: Boolean, isMe: Boolean): String = when {
+            m.sender == MessageSender.SYSTEM -> "SYSTEM"
+            isAi -> "AI"
+            isMe -> "ME"
+            else -> "PEER:${m.senderId.ifBlank { m.senderName }}"
+        }
+
+        var prevDayKey = ""
+        var prevGroupKey = ""
+        val meta = orderedMessages.map { msg ->
+            val ai = isAiMessage(msg)
+            val me = !ai && isMessageFromMe(msg, myId, myDisplayName)
+            val gKey = senderGroupKey(msg, ai, me)
+            val dKey = dayBucket(msg.effectiveTimestamp)
+            Triple(ai, me, Pair(gKey, dKey))
+        }
+
+        for (i in orderedMessages.indices) {
+            val msg = orderedMessages[i]
+            val (ai, me, keys) = meta[i]
+            val (gKey, dKey) = keys
+            val showDateGap = dKey != prevDayKey
+            if (showDateGap) {
+                out.add(
+                    ChatListEntry.DateHeader(
+                        key = "date_$dKey",
+                        label = dateLabel(msg.effectiveTimestamp)
+                    )
+                )
+            }
+            val isFirstInGroup = showDateGap || gKey != prevGroupKey || msg.sender == MessageSender.SYSTEM
+            val nextDiff = if (i + 1 >= orderedMessages.size) {
+                true
+            } else {
+                val (_, _, nextKeys) = meta[i + 1]
+                nextKeys.first != gKey || nextKeys.second != dKey || orderedMessages[i + 1].sender == MessageSender.SYSTEM
+            }
+            val bubbleType = when {
+                msg.sender == MessageSender.SYSTEM -> "system"
+                ai -> "ai"
+                me -> "sent"
+                else -> "received"
+            }
+            out.add(
+                ChatListEntry.MessageEntry(
+                    message = msg,
+                    key = msg.id,
+                    isFromMe = me,
+                    isAi = ai,
+                    isFirstInGroup = isFirstInGroup,
+                    isLastInGroup = nextDiff,
+                    bubbleType = bubbleType,
+                    formattedTime = msgClockFormat.get()?.format(Date(msg.effectiveTimestamp)) ?: "",
+                    showDateGap = showDateGap
+                )
+            )
+            prevDayKey = dKey
+            prevGroupKey = gKey
+        }
+        return out
+    }
+
     private fun mergeMessages(local: List<ChatMessage>, remote: List<ChatMessage>): List<ChatMessage> {
         if (remote.isEmpty()) return local
         val map = LinkedHashMap<String, ChatMessage>()
@@ -2257,15 +2685,25 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         remote.forEach { r ->
             val existing = map[r.id]
             map[r.id] = if (existing != null) {
-                // Keep local tap timestamp stable and advance tick status monotonically
+                // Adopt authoritative serverTimestamp once confirmed; preserve local flags monotonically
                 val burned = existing.viewOnceBurned || r.viewOnceBurned
                 val mergedStatus = if (r.deliveryStatus.rank >= existing.deliveryStatus.rank) {
                     r.deliveryStatus
                 } else {
                     existing.deliveryStatus
                 }
+                val resolvedServerTs = when {
+                    r.serverTimestamp > 0L -> r.serverTimestamp
+                    existing.serverTimestamp > 0L -> existing.serverTimestamp
+                    else -> 0L
+                }
+                val resolvedTs = if (resolvedServerTs > 0L) resolvedServerTs else existing.timestamp
                 r.copy(
-                    timestamp = existing.timestamp,
+                    timestamp = resolvedTs,
+                    serverTimestamp = resolvedServerTs,
+                    firebaseKey = r.firebaseKey.ifBlank { existing.firebaseKey },
+                    timestampPending = false,
+                    sendFailed = false,
                     isPinned = existing.isPinned || r.isPinned,
                     scratchRevealed = existing.scratchRevealed || r.scratchRevealed,
                     spoilerRevealed = existing.spoilerRevealed || r.spoilerRevealed,
@@ -2281,63 +2719,133 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                 )
             } else r
         }
-        return map.values.sortedWith(compareBy<ChatMessage> { it.timestamp }.thenBy { it.id })
+        return sortWithCausality(map.values.toList())
     }
 
-    private fun addAndPersist(chatId: String, msg: ChatMessage, xpGain: Int = 0, isMessage: Boolean = false, isGame: Boolean = false) {
-        val chat = _uiState.value.chats.firstOrNull { it.id == chatId }
-        // Push BOTH user messages AND locally-triggered @AI replies to shared Live Rooms
-        val shouldPush = chat?.isLiveRoom == true && (msg.sender == MessageSender.ME || msg.sender == MessageSender.AI)
-        val initialStatus = if (shouldPush) DeliveryStatus.SENDING else DeliveryStatus.SENT
-        val stampedMsg = when {
-            msg.sender == MessageSender.AI || msg.kind == MessageKind.AI_REPLY || msg.senderId == "funchat_ai" ->
-                msg.copy(
-                    senderId = "funchat_ai",
-                    senderName = "@AI",
-                    deliveryStatus = initialStatus
-                )
-            msg.sender == MessageSender.ME -> {
-                val safeName = if (chat != null) sanitizeRealName(msg.senderName, fallback = myDisplayNameFor(chat))
-                else sanitizeRealName(msg.senderName, fallback = fallbackSelfName())
-                msg.copy(
-                    senderId = msg.senderId.ifBlank { myRealId() },
-                    senderName = safeName,
-                    deliveryStatus = initialStatus
-                )
-            }
-            else -> msg.copy(deliveryStatus = initialStatus)
-        }
-        // Instant optimistic insert on caller frame (never waits for AES-GCM or network)
+    private fun insertLocalMessage(chatId: String, msg: ChatMessage, xpGain: Int = 0, isMessage: Boolean = false, isGame: Boolean = false) {
         _uiState.update { state ->
-            val nextMsgs = (state.messagesByChat[chatId].orEmpty() + stampedMsg)
-                .sortedWith(compareBy<ChatMessage> { it.timestamp }.thenBy { it.id })
+            val myId = state.settings.myFunChatId.ifBlank { initialStableUserId }
+            val myName = state.settings.roomConfig.displayName
+            val nextMsgs = sortWithCausality(state.messagesByChat[chatId].orEmpty() + msg)
+            val nextEntries = buildChatListEntries(nextMsgs, myId, myName)
             val nextChats = state.chats.map { c ->
                 if (c.id == chatId) {
-                    val bumpUnread = if (state.activeChatId != chatId && stampedMsg.sender == MessageSender.FRIEND && !c.isMuted) 1 else 0
+                    val bumpUnread = if (state.activeChatId != chatId && msg.sender == MessageSender.FRIEND && !c.isMuted) 1 else 0
                     c.copy(
                         stats = bumpStats(c.stats, xpGain, isMessage, isGame),
-                        lastActivityAt = maxOf(c.lastActivityAt, stampedMsg.timestamp),
+                        lastActivityAt = maxOf(c.lastActivityAt, msg.effectiveTimestamp),
                         unreadCount = c.unreadCount + bumpUnread
                     )
                 } else c
             }
             state.copy(
                 chats = nextChats,
-                messagesByChat = state.messagesByChat + (chatId to nextMsgs)
+                messagesByChat = state.messagesByChat + (chatId to nextMsgs),
+                chatEntriesByChat = state.chatEntriesByChat + (chatId to nextEntries)
             )
         }
         persistAll()
+    }
+
+    private fun markMessageFailed(chatId: String, msgId: String) {
+        _uiState.update { state ->
+            val myId = state.settings.myFunChatId.ifBlank { initialStableUserId }
+            val myName = state.settings.roomConfig.displayName
+            val updated = state.messagesByChat[chatId].orEmpty().map { item ->
+                if (item.id == msgId) item.copy(
+                    deliveryStatus = DeliveryStatus.QUEUED,
+                    sendFailed = true,
+                    timestampPending = true
+                ) else item
+            }
+            state.copy(
+                messagesByChat = state.messagesByChat + (chatId to updated),
+                chatEntriesByChat = state.chatEntriesByChat + (chatId to buildChatListEntries(updated, myId, myName))
+            )
+        }
+        persistAll()
+    }
+
+    private fun confirmLocalMessageServerTs(chatId: String, msgId: String, serverTs: Long) {
+        _uiState.update { state ->
+            val myId = state.settings.myFunChatId.ifBlank { initialStableUserId }
+            val myName = state.settings.roomConfig.displayName
+            val updated = sortWithCausality(
+                state.messagesByChat[chatId].orEmpty().map { item ->
+                    if (item.id == msgId) {
+                        val safeTs = if (serverTs > 0L) serverTs else item.effectiveTimestamp
+                        item.copy(
+                            timestamp = safeTs,
+                            serverTimestamp = if (serverTs > 0L) serverTs else item.serverTimestamp,
+                            timestampPending = false,
+                            sendFailed = false,
+                            deliveryStatus = if (item.deliveryStatus.rank < DeliveryStatus.SENT.rank) {
+                                DeliveryStatus.SENT
+                            } else item.deliveryStatus
+                        )
+                    } else item
+                }
+            )
+            state.copy(
+                messagesByChat = state.messagesByChat + (chatId to updated),
+                chatEntriesByChat = state.chatEntriesByChat + (chatId to buildChatListEntries(updated, myId, myName))
+            )
+        }
+        persistAll()
+    }
+
+    private fun addAndPersist(chatId: String, msg: ChatMessage, xpGain: Int = 0, isMessage: Boolean = false, isGame: Boolean = false) {
+        val chat = _uiState.value.chats.firstOrNull { it.id == chatId }
+        val shouldPush = chat?.isLiveRoom == true && (msg.sender == MessageSender.ME || msg.sender == MessageSender.AI)
+        val existingMaxTs = _uiState.value.messagesByChat[chatId].orEmpty().maxOfOrNull { it.effectiveTimestamp } ?: 0L
+        val safeTs = maxOf(msg.timestamp, existingMaxTs + 1L)
+        val pushKey = msg.firebaseKey.ifBlank { RoomCrypto.generateFirebasePushKey(safeTs) }
+        val initialStatus = if (shouldPush) DeliveryStatus.SENDING else DeliveryStatus.SENT
+        val stampedMsg = when {
+            msg.sender == MessageSender.AI || msg.kind == MessageKind.AI_REPLY || msg.senderId == "funchat_ai" ->
+                msg.copy(
+                    id = pushKey,
+                    firebaseKey = pushKey,
+                    timestamp = safeTs,
+                    clientSeq = nextClientSeq(),
+                    timestampPending = shouldPush,
+                    senderId = "funchat_ai",
+                    senderName = "@AI",
+                    deliveryStatus = initialStatus,
+                    sendFailed = false
+                )
+            msg.sender == MessageSender.ME -> {
+                val safeName = if (chat != null) sanitizeRealName(msg.senderName, fallback = myDisplayNameFor(chat))
+                else sanitizeRealName(msg.senderName, fallback = fallbackSelfName())
+                msg.copy(
+                    id = pushKey,
+                    firebaseKey = pushKey,
+                    timestamp = safeTs,
+                    clientSeq = nextClientSeq(),
+                    timestampPending = shouldPush,
+                    senderId = msg.senderId.ifBlank { myRealId() },
+                    senderName = safeName,
+                    deliveryStatus = initialStatus,
+                    sendFailed = false
+                )
+            }
+            else -> msg.copy(
+                id = if (msg.id.isBlank()) pushKey else msg.id,
+                firebaseKey = if (msg.firebaseKey.isBlank()) pushKey else msg.firebaseKey,
+                timestamp = safeTs,
+                clientSeq = nextClientSeq(),
+                deliveryStatus = initialStatus
+            )
+        }
+        insertLocalMessage(chatId, stampedMsg, xpGain = xpGain, isMessage = isMessage, isGame = isGame)
         if (shouldPush) {
             viewModelScope.launch(Dispatchers.IO + safeHandler) {
-                val ok = pushIfLive(chatId, stampedMsg)
-                val finalStatus = if (ok) DeliveryStatus.SENT else DeliveryStatus.QUEUED
-                _uiState.update { state ->
-                    val updatedList = state.messagesByChat[chatId].orEmpty().map { item ->
-                        if (item.id == stampedMsg.id) item.copy(deliveryStatus = finalStatus) else item
-                    }
-                    state.copy(messagesByChat = state.messagesByChat + (chatId to updatedList))
+                val serverTs = pushIfLiveWithServerTs(chatId, stampedMsg)
+                if (serverTs == null) {
+                    markMessageFailed(chatId, stampedMsg.id)
+                } else {
+                    confirmLocalMessageServerTs(chatId, stampedMsg.id, serverTs)
                 }
-                persistAll()
             }
         }
     }
@@ -2345,6 +2853,8 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
     private fun updateMessage(chatId: String, msgId: String, transform: (ChatMessage) -> ChatMessage) {
         var updatedMsg: ChatMessage? = null
         _uiState.update { state ->
+            val myId = state.settings.myFunChatId.ifBlank { initialStableUserId }
+            val myName = state.settings.roomConfig.displayName
             val list = state.messagesByChat[chatId].orEmpty().map {
                 if (it.id == msgId) {
                     val u = transform(it)
@@ -2352,22 +2862,29 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                     u
                 } else it
             }
-            state.copy(messagesByChat = state.messagesByChat + (chatId to list))
+            state.copy(
+                messagesByChat = state.messagesByChat + (chatId to list),
+                chatEntriesByChat = state.chatEntriesByChat + (chatId to buildChatListEntries(list, myId, myName))
+            )
         }
         persistAll()
-        updatedMsg?.let { u -> viewModelScope.launch(Dispatchers.IO + safeHandler) { pushIfLive(chatId, u) } }
+        updatedMsg?.let { u -> viewModelScope.launch(Dispatchers.IO + safeHandler) { pushIfLiveWithServerTs(chatId, u) } }
     }
 
-    private suspend fun pushIfLive(chatId: String, msg: ChatMessage): Boolean {
-        val chat = _uiState.value.chats.firstOrNull { it.id == chatId } ?: return true
+    /**
+     * Pushes a message to Firebase RTDB REST with ServerValue.TIMESTAMP and returns
+     * the confirmed server epoch ms on success, or null on failure.
+     */
+    private suspend fun pushIfLiveWithServerTs(chatId: String, msg: ChatMessage): Long? {
+        val chat = _uiState.value.chats.firstOrNull { it.id == chatId } ?: return msg.effectiveTimestamp
         // STRICT PRIVACY: Solo @AI and Demo Bot NEVER push to Firebase!
-        if (!chat.isLiveRoom || msg.sender == MessageSender.SYSTEM) return true
+        if (!chat.isLiveRoom || msg.sender == MessageSender.SYSTEM) return msg.effectiveTimestamp
         val effectiveCfg = if (chat.roomConfig.databaseUrl.isBlank()) {
             chat.roomConfig.copy(databaseUrl = AppConfig.DEFAULT_FIREBASE_RTDB_URL)
         } else {
             chat.roomConfig
         }
-        val key = roomKeys[chatId] ?: deriveRoomKeyOrNull(effectiveCfg)?.also { roomKeys[chatId] = it } ?: return false
+        val key = roomKeys[chatId] ?: deriveRoomKeyOrNull(effectiveCfg)?.also { roomKeys[chatId] = it } ?: return null
         val pushRes = FirebaseRestSync.pushMessage(
             config = effectiveCfg,
             key = key,
@@ -2376,12 +2893,11 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
             myFunChatId = myRealId()
         )
         if (pushRes.isFailure) {
-            showBanner("Message queued — check internet connection.")
-            return false
+            showBanner("Send failed — tap the message icon to retry.")
+            return null
         }
-        // Trigger immediate background poll right after sending a message/nudge/vibe
+        val serverTs = pushRes.getOrDefault(msg.effectiveTimestamp)
         syncWakeSignal.trySend(Unit)
-        // Ping recipient's lightweight inbox asynchronously so send never waits for inbox write
         val targetFriendId = effectiveCfg.friendId
         val myId = _uiState.value.settings.myFunChatId
         if (targetFriendId.isNotBlank() && myId.isNotBlank()) {
@@ -2396,13 +2912,13 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                         avatarEmoji = myName.firstOrNull()?.uppercase() ?: "💬",
                         avatarColorIndex = chat.avatarColorIndex,
                         roomId = effectiveCfg.roomId,
-                        ts = msg.timestamp,
+                        ts = serverTs,
                         previewText = "New encrypted message"
                     )
                 )
             }
         }
-        return true
+        return serverTs
     }
 
     private fun persistAll() {
@@ -2413,8 +2929,16 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun updateSettings(transform: (AppSettings) -> AppSettings) {
+        val prevId = _uiState.value.settings.myFunChatId
+        val prevName = _uiState.value.settings.roomConfig.displayName
         val next = transform(_uiState.value.settings)
-        _uiState.update { it.copy(settings = next) }
+        _uiState.update { state ->
+            val identityChanged = next.myFunChatId != prevId || next.roomConfig.displayName != prevName
+            val nextEntries = if (identityChanged) {
+                buildEntriesMap(state.messagesByChat, next.myFunChatId.ifBlank { initialStableUserId }, next.roomConfig.displayName)
+            } else state.chatEntriesByChat
+            state.copy(settings = next, chatEntriesByChat = nextEntries)
+        }
         viewModelScope.launch(safeHandler) { store.saveSettings(next) }
     }
 
@@ -2522,5 +3046,11 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
 
     companion object {
         private val AI_MENTION_REGEX = Regex("(?i)(?:^|(?<![\\w.]))@ai\\b")
+        private val msgClockFormat = ThreadLocal.withInitial {
+            SimpleDateFormat("h:mm a", Locale.getDefault())
+        }
+        private val dateDividerFormat = ThreadLocal.withInitial {
+            SimpleDateFormat("d MMM", Locale.getDefault())
+        }
     }
 }

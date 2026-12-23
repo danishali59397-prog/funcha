@@ -355,6 +355,7 @@ fun FunChatRoot(
                                                 onSaveGroqModelId = vm::setGroqModelId,
                                                 onSoundEnabledChanged = vm::setSoundEnabled,
                                                 onAutoClearChanged = vm::setAutoClear,
+                                                onSelectScrollSmoothness = vm::setScrollSmoothness,
                                                 onSetPin = vm::setPin,
                                                 onDisablePin = vm::disablePin,
                                                 onExportBackup = vm::createEncryptedBackupPayload,
