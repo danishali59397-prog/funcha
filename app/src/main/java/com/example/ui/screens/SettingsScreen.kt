@@ -377,8 +377,8 @@ fun SettingsScreen(
                             value = groqModelDraft,
                             onValueChange = { groqModelDraft = it },
                             label = { Text("Groq Model ID") },
-                            placeholder = { Text("openai/gpt-oss-120b") },
-                            supportingText = { Text("Supports full IDs like openai/gpt-oss-120b or openai/gpt-oss-20b") },
+                            placeholder = { Text("qwen/qwen3.8-27b") },
+                            supportingText = { Text("Default: qwen/qwen3.8-27b — tap a preset below or type any model ID") },
                             keyboardOptions = KeyboardOptions(
                                 keyboardType = KeyboardType.Ascii,
                                 autoCorrectEnabled = false
@@ -386,6 +386,23 @@ fun SettingsScreen(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth().testTag("groq_model_id_input")
                         )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            com.example.network.AiWingmanClient.GROQ_MODEL_PRESETS.forEach { (modelId, label) ->
+                                val isSelected = groqModelDraft.trim() == modelId
+                                FilterChip(
+                                    selected = isSelected,
+                                    onClick = {
+                                        groqModelDraft = modelId
+                                        onSaveGroqModelId(modelId)
+                                    },
+                                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.testTag("groq_preset_${modelId.replace('/', '_').replace('-', '_').replace('.', '_')}")
+                                )
+                            }
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             OutlinedButton(
                                 onClick = { onSaveGroqKey(groqKeyDraft) },

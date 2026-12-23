@@ -771,11 +771,18 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
             containsExplicitAiMention(text) ||
             isReplyingToAi
 
-        // Trigger Groq @AI for: (a) Solo @AI chat, (b) explicit @AI mention, or (c) reply/quote to an AI message
+        // Trigger Groq/Gemini @AI for: (a) Solo @AI chat, (b) explicit @AI mention (including quoting a friend!), or (c) reply/quote to an AI message
         if (shouldTriggerAi) {
             val (modeHint, cleanPrompt) = parseAiModeAndPrompt(text)
             val quotedText = replyTarget?.text.orEmpty()
             val quotedId = replyTarget?.id
+            val quotedSender = when {
+                replyTarget == null -> ""
+                replyTarget.sender == MessageSender.AI -> "@AI"
+                replyTarget.sender == MessageSender.ME -> replyTarget.senderName.ifBlank { "You" }
+                else -> replyTarget.senderName.ifBlank { "Friend" }
+            }
+            val quotedIsAi = replyTarget?.sender == MessageSender.AI
             appendUserMessage(chat.id, text, effect, unlockAtMs)
             _uiState.update { it.copy(selectedEffect = MessageEffect.NORMAL, replyTargetByChat = it.replyTargetByChat - chat.id) }
             summonAiInChat(
@@ -784,7 +791,9 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                 persona = _uiState.value.settings.defaultPersona,
                 modeHint = modeHint,
                 quotedMessage = quotedText,
-                quotedMessageId = quotedId
+                quotedMessageId = quotedId,
+                quotedSenderName = quotedSender,
+                quotedIsAi = quotedIsAi
             )
             return
         }
@@ -867,7 +876,9 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
     private fun buildAiContextMessages(
         chatId: String,
         quotedMessageId: String? = null,
-        quotedMessageText: String = ""
+        quotedMessageText: String = "",
+        quotedSenderName: String = "",
+        quotedIsAi: Boolean = false
     ): List<AiWingmanClient.ContextMessage> {
         val recent = _uiState.value.messagesByChat[chatId].orEmpty()
             .filter {
@@ -876,16 +887,18 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                     !it.decryptError &&
                     it.text.isNotBlank() &&
                     it.text != AiWingmanClient.MISSING_OR_FAILED_MESSAGE &&
-                    it.text != AiWingmanClient.MISSING_OR_FAILED_GEMINI_MESSAGE
+                    it.text != AiWingmanClient.MISSING_OR_FAILED_GEMINI_MESSAGE &&
+                    !it.text.startsWith("Groq error (") &&
+                    !it.text.startsWith("Gemini error (")
             }
         val tail = recent.takeLast(15)
         val hasQuotedInTail = quotedMessageId != null && tail.any { it.id == quotedMessageId }
         val prepended = if (quotedMessageText.isNotBlank() && !hasQuotedInTail) {
             listOf(
                 AiWingmanClient.ContextMessage(
-                    senderName = "@AI",
+                    senderName = quotedSenderName.ifBlank { if (quotedIsAi) "@AI" else "Friend" },
                     text = quotedMessageText,
-                    isAi = true
+                    isAi = quotedIsAi
                 )
             )
         } else {
@@ -911,10 +924,12 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         persona: AiPersona,
         modeHint: String = "",
         quotedMessage: String = "",
-        quotedMessageId: String? = null
+        quotedMessageId: String? = null,
+        quotedSenderName: String = "",
+        quotedIsAi: Boolean = false
     ) {
         val settings = _uiState.value.settings
-        val ctxMessages = buildAiContextMessages(chatId, quotedMessageId, quotedMessage)
+        val ctxMessages = buildAiContextMessages(chatId, quotedMessageId, quotedMessage, quotedSenderName, quotedIsAi)
         _uiState.update {
             it.copy(
                 typingChatIds = it.typingChatIds + chatId,
@@ -931,7 +946,8 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                 contextMessages = ctxMessages,
                 modeHint = modeHint,
                 provider = settings.aiProvider,
-                quotedContext = quotedMessage
+                quotedContext = quotedMessage,
+                quotedSenderName = quotedSenderName
             )
             val isLiveSharedRoom = _uiState.value.chats.firstOrNull { it.id == chatId }?.isLiveRoom == true
             val aiLabel = if (isLiveSharedRoom) "AI" else if (modeHint.isNotBlank()) "@AI ${modeHint.replaceFirstChar { it.uppercase() }}" else "@AI"

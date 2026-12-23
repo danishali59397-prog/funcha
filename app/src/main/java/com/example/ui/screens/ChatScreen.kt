@@ -357,7 +357,7 @@ fun ChatScreen(
     ) {
         // Fixed, compact top chat header (never shifts or jumps when keyboard opens)
         Surface(
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
             tonalElevation = 3.dp,
             border = BorderStroke(0.5.dp, palette.borderColor.copy(alpha = 0.45f)),
             modifier = Modifier
@@ -767,7 +767,7 @@ fun ChatScreen(
 
         // Quick Action Strip + Composer
         Surface(
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
             tonalElevation = 6.dp,
             border = BorderStroke(0.5.dp, palette.borderColor.copy(alpha = 0.45f)),
             modifier = Modifier.fillMaxWidth()

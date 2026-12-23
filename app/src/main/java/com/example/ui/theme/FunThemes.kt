@@ -288,15 +288,71 @@ fun bubbleShapeFor(style: BubbleStyle, isMe: Boolean): Shape = when (style) {
         bottomEnd = if (isMe) 28.dp else 12.dp
     )
     BubbleStyle.STITCHED_RIBBON -> RoundedCornerShape(16.dp)
+    BubbleStyle.SLEEK_GLASSMORPHISM -> RoundedCornerShape(
+        topStart = 20.dp,
+        topEnd = 20.dp,
+        bottomStart = if (isMe) 20.dp else 6.dp,
+        bottomEnd = if (isMe) 6.dp else 20.dp
+    )
+    BubbleStyle.NEON_OUTLINE_PILL -> RoundedCornerShape(24.dp)
+    BubbleStyle.MATTE_CHARCOAL_GRADIENT -> RoundedCornerShape(
+        topStart = 18.dp,
+        topEnd = 18.dp,
+        bottomStart = if (isMe) 18.dp else 5.dp,
+        bottomEnd = if (isMe) 5.dp else 18.dp
+    )
+    BubbleStyle.SOFT_ROUNDED_SHADOW -> RoundedCornerShape(
+        topStart = 22.dp,
+        topEnd = 22.dp,
+        bottomStart = if (isMe) 22.dp else 8.dp,
+        bottomEnd = if (isMe) 8.dp else 22.dp
+    )
 }
 
 fun bubbleGradientFor(
     palette: FunChatPalette,
     isMe: Boolean,
     isAi: Boolean,
-    alpha: Float = 1f
+    alpha: Float = 1f,
+    style: BubbleStyle = BubbleStyle.MODERN_PILL
 ): Brush {
     val colors = when {
+        style == BubbleStyle.SLEEK_GLASSMORPHISM && isMe -> listOf(
+            lerp(palette.myBubble, Color.White, 0.14f).copy(alpha = 0.72f * alpha),
+            lerp(palette.myBubble, Color.Black, 0.25f).copy(alpha = 0.62f * alpha)
+        )
+        style == BubbleStyle.SLEEK_GLASSMORPHISM && isAi -> listOf(
+            lerp(palette.aiBubble, palette.sparkColor, 0.22f).copy(alpha = 0.70f * alpha),
+            Color(0xFF0C1018).copy(alpha = 0.66f * alpha)
+        )
+        style == BubbleStyle.SLEEK_GLASSMORPHISM -> listOf(
+            lerp(palette.friendBubble, Color.White, 0.10f).copy(alpha = 0.66f * alpha),
+            lerp(palette.friendBubble, Color.Black, 0.25f).copy(alpha = 0.58f * alpha)
+        )
+        style == BubbleStyle.NEON_OUTLINE_PILL && isMe -> listOf(
+            Color(0xFF171128).copy(alpha = 0.94f * alpha),
+            Color(0xFF0D0B14).copy(alpha = 0.96f * alpha)
+        )
+        style == BubbleStyle.NEON_OUTLINE_PILL && isAi -> listOf(
+            Color(0xFF081F1B).copy(alpha = 0.94f * alpha),
+            Color(0xFF090D12).copy(alpha = 0.96f * alpha)
+        )
+        style == BubbleStyle.NEON_OUTLINE_PILL -> listOf(
+            Color(0xFF10131C).copy(alpha = 0.94f * alpha),
+            Color(0xFF090B10).copy(alpha = 0.96f * alpha)
+        )
+        style == BubbleStyle.MATTE_CHARCOAL_GRADIENT && isMe -> listOf(
+            lerp(Color(0xFF282830), palette.colorScheme.primary, 0.22f).copy(alpha = alpha),
+            Color(0xFF141419).copy(alpha = alpha)
+        )
+        style == BubbleStyle.MATTE_CHARCOAL_GRADIENT && isAi -> listOf(
+            lerp(Color(0xFF1D2826), palette.sparkColor, 0.18f).copy(alpha = alpha),
+            Color(0xFF101415).copy(alpha = alpha)
+        )
+        style == BubbleStyle.MATTE_CHARCOAL_GRADIENT -> listOf(
+            Color(0xFF202026).copy(alpha = alpha),
+            Color(0xFF131317).copy(alpha = alpha)
+        )
         palette.id == FunThemeId.AMOLED_OBSIDIAN && isMe -> listOf(
             Color(0xFF7C3AED).copy(alpha = alpha),
             Color(0xFF4C1D95).copy(alpha = alpha)
@@ -325,6 +381,19 @@ fun bubbleGradientFor(
     return Brush.linearGradient(colors = colors)
 }
 
+fun bubbleTextColorFor(
+    palette: FunChatPalette,
+    style: BubbleStyle,
+    isMe: Boolean,
+    isAi: Boolean
+): Color = when {
+    style == BubbleStyle.NEON_OUTLINE_PILL || style == BubbleStyle.MATTE_CHARCOAL_GRADIENT ->
+        if (isAi) Color(0xFFE8FFF8) else Color(0xFFF6F7FB)
+    isMe -> palette.onMyBubble
+    isAi -> palette.onAiBubble
+    else -> palette.onFriendBubble
+}
+
 fun bubbleBorderFor(
     palette: FunChatPalette,
     style: BubbleStyle,
@@ -338,6 +407,26 @@ fun bubbleBorderFor(
     BubbleStyle.NEON_GLASS -> BorderStroke(
         1.2.dp,
         (if (isAi) palette.sparkColor else palette.accentGlow).copy(alpha = 0.65f)
+    )
+    BubbleStyle.SLEEK_GLASSMORPHISM -> BorderStroke(
+        1.1.dp,
+        Color.White.copy(alpha = if (palette.id.isDark) 0.30f else 0.55f)
+    )
+    BubbleStyle.NEON_OUTLINE_PILL -> BorderStroke(
+        1.5.dp,
+        when {
+            isAi -> palette.sparkColor
+            isMe -> palette.colorScheme.primary
+            else -> palette.accentGlow.copy(alpha = 0.68f)
+        }
+    )
+    BubbleStyle.MATTE_CHARCOAL_GRADIENT -> BorderStroke(
+        0.9.dp,
+        if (isAi) palette.sparkColor.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.14f)
+    )
+    BubbleStyle.SOFT_ROUNDED_SHADOW -> BorderStroke(
+        0.6.dp,
+        if (palette.id.isDark) Color.White.copy(alpha = 0.10f) else palette.borderColor.copy(alpha = 0.45f)
     )
     BubbleStyle.FLORAL_CORNER -> BorderStroke(1.dp, palette.sparkColor.copy(alpha = 0.45f))
     else -> when {

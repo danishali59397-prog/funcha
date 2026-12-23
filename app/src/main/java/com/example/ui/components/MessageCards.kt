@@ -115,6 +115,7 @@ import com.example.ui.theme.LocalFunPalette
 import com.example.ui.theme.bubbleBorderFor
 import com.example.ui.theme.bubbleGradientFor
 import com.example.ui.theme.bubbleShapeFor
+import com.example.ui.theme.bubbleTextColorFor
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -183,31 +184,35 @@ fun ChatMessageRow(
     val scope = rememberCoroutineScope()
     val currentOnReply by rememberUpdatedState(onReply)
     val swipeOffsetX = remember(message.id) { Animatable(0f) }
-    val swipeThresholdPx = remember(density) { with(density) { 64.dp.toPx() } }
-    val swipeMaxPx = remember(density) { with(density) { 88.dp.toPx() } }
+    val swipeThresholdPx = remember(density) { with(density) { 80.dp.toPx() } }
+    val swipeMaxPx = remember(density) { with(density) { 104.dp.toPx() } }
     val swipeProgress = (swipeOffsetX.value / swipeThresholdPx).coerceIn(0f, 1f)
 
-    val fgColor = when {
-        message.decryptError -> MaterialTheme.colorScheme.onErrorContainer
-        isMe -> palette.onMyBubble
-        isAi -> palette.onAiBubble
-        else -> palette.onFriendBubble
+    val fgColor = if (message.decryptError) {
+        MaterialTheme.colorScheme.onErrorContainer
+    } else {
+        bubbleTextColorFor(palette, bubbleStyle, isMe = isMe, isAi = isAi)
     }
     val shape = remember(bubbleStyle, isMe) { bubbleShapeFor(bubbleStyle, isMe) }
     val timeLabel = remember(message.timestamp) { formatClock(message.timestamp) }
 
-    val bubbleAlpha = if (bubbleStyle == BubbleStyle.NEON_GLASS) 0.80f else 1f
+    val bubbleAlpha = when (bubbleStyle) {
+        BubbleStyle.NEON_GLASS -> 0.80f
+        BubbleStyle.SLEEK_GLASSMORPHISM -> 0.94f
+        else -> 1f
+    }
     val errorColor = MaterialTheme.colorScheme.errorContainer
     val bubbleBrush = remember(bubbleStyle, isMe, isAi, message.decryptError, palette, errorColor) {
         if (message.decryptError) {
             Brush.linearGradient(listOf(errorColor, errorColor))
         } else {
-            bubbleGradientFor(palette, isMe = isMe, isAi = isAi, alpha = bubbleAlpha)
+            bubbleGradientFor(palette, isMe = isMe, isAi = isAi, alpha = bubbleAlpha, style = bubbleStyle)
         }
     }
     val borderStroke = remember(bubbleStyle, isMe, isAi, palette) {
         bubbleBorderFor(palette, bubbleStyle, isMe = isMe, isAi = isAi)
     }
+    val shadowElev = if (bubbleStyle == BubbleStyle.SOFT_ROUNDED_SHADOW) 7.dp else 0.dp
 
     // SLAM spring entrance animation
     val slamScale = remember(message.id) { Animatable(if (message.effect == MessageEffect.SLAM) 0.5f else 1f) }
@@ -226,31 +231,37 @@ fun ChatMessageRow(
             .padding(horizontal = 10.dp, vertical = 3.dp),
         horizontalAlignment = if (isMe) Alignment.End else Alignment.Start
     ) {
-        // Sender label + AI badge (always shown for group friends, AI, and non-self bubbles)
+        // Sender label + AI badge with subtle readability pill so names stay crisp over any wallpaper
         if (!isMe || isAi || showSenderName) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.padding(start = 6.dp, end = 6.dp, bottom = 2.dp)
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = if (palette.id.isDark) Color.Black.copy(alpha = 0.42f) else Color.White.copy(alpha = 0.78f),
+                modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 3.dp)
             ) {
-                Text(
-                    text = if (isMe && showSenderName) "You" else message.senderName,
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontWeight = if (showSenderName && !isMe) FontWeight.Bold else FontWeight.Medium
-                    ),
-                    color = if (isAi) palette.sparkColor else if (showSenderName && !isMe) palette.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (isAi) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = palette.sparkColor.copy(alpha = 0.2f)
-                    ) {
-                        Text(
-                            text = if (message.sentToLiveAi) "Live AI" else "@AI",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.sparkColor,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = if (isMe && showSenderName) "You" else message.senderName,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = if (showSenderName && !isMe) FontWeight.Bold else FontWeight.SemiBold
+                        ),
+                        color = if (isAi) palette.sparkColor else if (palette.id.isDark) Color(0xFFF4F6FF) else palette.colorScheme.onBackground
+                    )
+                    if (isAi) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = palette.sparkColor.copy(alpha = 0.22f)
+                        ) {
+                            Text(
+                                text = if (message.sentToLiveAi) "Live AI" else "@AI",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.sparkColor,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -280,14 +291,14 @@ fun ChatMessageRow(
                                 val absX = abs(totalDx)
                                 val absY = abs(totalDy)
                                 if (absX > touchSlop || absY > touchSlop) {
-                                    // Require intentional rightward drag (> 2x vertical movement)
-                                    if (totalDx > 0f && absX > absY * 2f) {
+                                    // Require intentional rightward drag (> 2.5x vertical movement)
+                                    if (totalDx > 0f && absX > absY * 2.5f) {
                                         lockedHorizontal = true
                                         change.consume()
                                         val damped = if (totalDx <= swipeThresholdPx) {
                                             totalDx
                                         } else {
-                                            swipeThresholdPx + (totalDx - swipeThresholdPx) * 0.28f
+                                            swipeThresholdPx + (totalDx - swipeThresholdPx) * 0.26f
                                         }.coerceAtMost(swipeMaxPx)
                                         scope.launch { swipeOffsetX.snapTo(damped) }
                                         if (!triggeredHaptic && damped >= swipeThresholdPx) {
@@ -305,7 +316,7 @@ fun ChatMessageRow(
                                 val damped = if (totalDx <= swipeThresholdPx) {
                                     totalDx
                                 } else {
-                                    swipeThresholdPx + (totalDx - swipeThresholdPx) * 0.28f
+                                    swipeThresholdPx + (totalDx - swipeThresholdPx) * 0.26f
                                 }.coerceAtMost(swipeMaxPx)
                                 scope.launch { swipeOffsetX.snapTo(damped) }
                                 if (!triggeredHaptic && damped >= swipeThresholdPx) {
@@ -321,7 +332,7 @@ fun ChatMessageRow(
                                 swipeOffsetX.animateTo(
                                     targetValue = 0f,
                                     animationSpec = spring(
-                                        dampingRatio = 0.65f,
+                                        dampingRatio = 0.62f,
                                         stiffness = Spring.StiffnessMediumLow
                                     )
                                 )
@@ -386,6 +397,7 @@ fun ChatMessageRow(
                 color = Color.Transparent,
                 border = borderStroke,
                 tonalElevation = if (isMe) 2.dp else 1.dp,
+                shadowElevation = shadowElev,
                 modifier = Modifier
                     .widthIn(max = 290.dp)
                     .graphicsLayer {

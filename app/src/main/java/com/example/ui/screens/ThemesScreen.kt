@@ -40,6 +40,7 @@ import com.example.ui.canvas.WallpaperMiniPreview
 import com.example.ui.theme.bubbleBorderFor
 import com.example.ui.theme.bubbleGradientFor
 import com.example.ui.theme.bubbleShapeFor
+import com.example.ui.theme.bubbleTextColorFor
 import com.example.ui.theme.funPaletteFor
 
 @Composable
@@ -127,13 +128,13 @@ fun ThemesScreen(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .background(bubbleGradientFor(preview, isMe = false, isAi = false), inShape)
+                                        .background(bubbleGradientFor(preview, isMe = false, isAi = false, style = currentBubbleStyle), inShape)
                                         .padding(horizontal = 12.dp, vertical = 7.dp)
                                 ) {
                                     Text(
                                         "Chai time? ☕",
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = preview.onFriendBubble
+                                        color = bubbleTextColorFor(preview, currentBubbleStyle, isMe = false, isAi = false)
                                     )
                                 }
                             }
@@ -144,13 +145,13 @@ fun ThemesScreen(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .background(bubbleGradientFor(preview, isMe = true, isAi = false), outShape)
+                                        .background(bubbleGradientFor(preview, isMe = true, isAi = false, style = currentBubbleStyle), outShape)
                                         .padding(horizontal = 12.dp, vertical = 7.dp)
                                 ) {
                                     Text(
                                         "Always ready! 🔥",
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = preview.onMyBubble
+                                        color = bubbleTextColorFor(preview, currentBubbleStyle, isMe = true, isAi = false)
                                     )
                                 }
                             }
@@ -197,7 +198,7 @@ fun ThemesScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(Color.Black.copy(alpha = 0.22f))
+                            .background(Color.Black.copy(alpha = 0.36f))
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -215,7 +216,7 @@ fun ThemesScreen(
                                 Text(
                                     text = wp.subtitle,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = Color.White.copy(alpha = 0.85f)
+                                    color = Color.White.copy(alpha = 0.88f)
                                 )
                             }
                             if (selected) {
@@ -237,24 +238,24 @@ fun ThemesScreen(
                             val outShape = bubbleShapeFor(currentBubbleStyle, isMe = true)
                             Box(
                                 modifier = Modifier
-                                    .background(bubbleGradientFor(previewPalette, isMe = false, isAi = false, alpha = 0.92f), inShape)
+                                    .background(bubbleGradientFor(previewPalette, isMe = false, isAi = false, alpha = 0.94f, style = currentBubbleStyle), inShape)
                                     .padding(horizontal = 10.dp, vertical = 4.dp)
                             ) {
                                 Text(
                                     text = "Salam!",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = previewPalette.onFriendBubble
+                                    color = bubbleTextColorFor(previewPalette, currentBubbleStyle, isMe = false, isAi = false)
                                 )
                             }
                             Box(
                                 modifier = Modifier
-                                    .background(bubbleGradientFor(previewPalette, isMe = true, isAi = false, alpha = 0.94f), outShape)
+                                    .background(bubbleGradientFor(previewPalette, isMe = true, isAi = false, alpha = 0.96f, style = currentBubbleStyle), outShape)
                                     .padding(horizontal = 10.dp, vertical = 4.dp)
                             ) {
                                 Text(
                                     text = "Looks clean ✨",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = previewPalette.onMyBubble
+                                    color = bubbleTextColorFor(previewPalette, currentBubbleStyle, isMe = true, isAi = false)
                                 )
                             }
                         }
@@ -311,6 +312,10 @@ fun ThemesScreen(
                                         BubbleStyle.COMIC_POP -> "💥"
                                         BubbleStyle.NEON_GLASS -> "💎"
                                         BubbleStyle.SOFT_CLOUD -> "🫧"
+                                        BubbleStyle.SLEEK_GLASSMORPHISM -> "🪟"
+                                        BubbleStyle.NEON_OUTLINE_PILL -> "⚡"
+                                        BubbleStyle.MATTE_CHARCOAL_GRADIENT -> "🖤"
+                                        BubbleStyle.SOFT_ROUNDED_SHADOW -> "🌙"
                                         BubbleStyle.MODERN_PILL -> null
                                     }
                                     Row(

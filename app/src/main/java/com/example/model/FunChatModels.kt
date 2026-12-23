@@ -145,7 +145,12 @@ enum class WallpaperId(val title: String, val subtitle: String) {
     MOONLIT_MOUNTAIN("Moonlit Mountain Sky", "Crescent moon, stars & ridge silhouettes"),
     FLORAL_BOTANICAL("Floral Dark Botanical", "Delicate vines, leaves & pastel blooms"),
     RAINY_NEON("Rainy Neon Skyline", "Glowing windows & soft rain streaks"),
-    COZY_CAFE("Cozy Doodle Café", "Chai cups, hearts, music notes & stars")
+    COZY_CAFE("Cozy Doodle Café", "Chai cups, hearts, music notes & stars"),
+    MIDNIGHT_VELVET("Midnight Velvet", "Deep plum-black velvet glow with silk shimmer"),
+    DEEP_OCEAN_GLOW("Deep Ocean Glow", "Abyssal navy with luminous teal haze"),
+    MINIMALIST_NEON_GRID("Minimalist Neon Grid", "Dark perspective grid with soft neon horizon"),
+    SOFT_STARLIGHT_BLACK("Soft Starlight Black", "Obsidian sky dusted with soft bokeh stars"),
+    SMOKED_GLASS_GRADIENT("Smoked Glass Gradient", "Layered charcoal slate with frosted light rays")
 }
 
 enum class BubbleStyle(val title: String, val subtitle: String) {
@@ -155,7 +160,11 @@ enum class BubbleStyle(val title: String, val subtitle: String) {
     NEON_GLASS("Neon Glass", "Translucent luminous rim"),
     FLORAL_CORNER("Floral Corner", "Delicate flower & leaf accent"),
     ORGANIC_CLOUD("Organic Cloud", "Playful sculpted pebble curve"),
-    STITCHED_RIBBON("Stitched Ribbon", "Dashed inner trim & sparkle")
+    STITCHED_RIBBON("Stitched Ribbon", "Dashed inner trim & sparkle"),
+    SLEEK_GLASSMORPHISM("Sleek Glassmorphism", "Frosted layer with specular rim"),
+    NEON_OUTLINE_PILL("Neon Outline Pill", "Deep core pill with bright neon edge"),
+    MATTE_CHARCOAL_GRADIENT("Matte Charcoal Gradient", "Satin dark tone with crisp hairline"),
+    SOFT_ROUNDED_SHADOW("Soft Rounded Shadow", "Plush pill curves with soft drop shadow")
 }
 
 enum class AutoClearOption(val label: String, val durationMs: Long?) {
@@ -462,7 +471,7 @@ data class AppSettings(
     val geminiApiKey: String = "",
     val geminiModelId: String = "gemini-3.5-flash-lite",
     val groqApiKey: String = "",
-    val groqModelId: String = "openai/gpt-oss-120b",
+    val groqModelId: String = "qwen/qwen3.8-27b",
     val autoClear: AutoClearOption = AutoClearOption.OFF,
     val pinEnabled: Boolean = false,
     val pinHash: String = "",

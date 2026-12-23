@@ -54,7 +54,32 @@ fun Modifier.funChatIllustratedWallpaper(wallpaperId: WallpaperId): Modifier {
                 accent = accent,
                 isDark = isDark
             )
+            // Balanced readability scrim so message text, headers, and timestamps stay crisp
+            val scrimAlpha = scrimAlphaFor(wallpaperId, isDark)
+            if (scrimAlpha > 0f) {
+                drawRect(Color.Black.copy(alpha = scrimAlpha))
+            }
         }
+    }
+}
+
+private fun scrimAlphaFor(wallpaperId: WallpaperId, isDarkTheme: Boolean): Float {
+    if (!isDarkTheme && wallpaperId == WallpaperId.THEME_DEFAULT) return 0f
+    return when (wallpaperId) {
+        WallpaperId.OBSIDIAN_MINIMAL,
+        WallpaperId.SOFT_STARLIGHT_BLACK -> 0.18f
+        WallpaperId.AURORA_MIST,
+        WallpaperId.MIDNIGHT_VELVET,
+        WallpaperId.DEEP_OCEAN_GLOW,
+        WallpaperId.SMOKED_GLASS_GRADIENT -> 0.30f
+        WallpaperId.MIDNIGHT_DOODLE,
+        WallpaperId.CYBER_GLASS,
+        WallpaperId.MINIMALIST_NEON_GRID -> 0.34f
+        WallpaperId.THEME_DEFAULT -> 0.24f
+        WallpaperId.MOONLIT_MOUNTAIN,
+        WallpaperId.FLORAL_BOTANICAL,
+        WallpaperId.RAINY_NEON,
+        WallpaperId.COZY_CAFE -> 0.44f
     }
 }
 
@@ -563,6 +588,167 @@ private fun DrawScope.drawIllustratedWallpaperScene(
                     }
                 }
             }
+        }
+
+        WallpaperId.MIDNIGHT_VELVET -> {
+            drawRect(Brush.verticalGradient(listOf(Color(0xFF0A050E), Color(0xFF170922), Color(0xFF09040D))))
+            drawCircle(
+                brush = Brush.radialGradient(
+                    listOf(Color(0x467E22CE), Color(0x18581C87), Color.Transparent),
+                    center = Offset(size.width * 0.22f, size.height * 0.18f),
+                    radius = size.width * 0.9f
+                ),
+                radius = size.width * 0.9f,
+                center = Offset(size.width * 0.22f, size.height * 0.18f)
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    listOf(Color(0x36BE185D), Color.Transparent),
+                    center = Offset(size.width * 0.85f, size.height * 0.78f),
+                    radius = size.width * 0.8f
+                ),
+                radius = size.width * 0.8f,
+                center = Offset(size.width * 0.85f, size.height * 0.78f)
+            )
+            // Soft silk wave shimmer
+            val silk = Path().apply {
+                moveTo(0f, size.height * 0.62f)
+                cubicTo(size.width * 0.35f, size.height * 0.42f, size.width * 0.65f, size.height * 0.76f, size.width, size.height * 0.50f)
+                lineTo(size.width, size.height * 0.60f)
+                cubicTo(size.width * 0.65f, size.height * 0.86f, size.width * 0.35f, size.height * 0.52f, 0f, size.height * 0.72f)
+                close()
+            }
+            drawPath(silk, Brush.horizontalGradient(listOf(Color(0x1CE879F9), Color(0x14A855F7), Color(0x1AF472B6))))
+        }
+
+        WallpaperId.DEEP_OCEAN_GLOW -> {
+            drawRect(Brush.verticalGradient(listOf(Color(0xFF020710), Color(0xFF041424), Color(0xFF020B16))))
+            drawCircle(
+                brush = Brush.radialGradient(
+                    listOf(Color(0x4206B6D4), Color(0x180284C7), Color.Transparent),
+                    center = Offset(size.width * 0.75f, size.height * 0.24f),
+                    radius = size.width * 0.85f
+                ),
+                radius = size.width * 0.85f,
+                center = Offset(size.width * 0.75f, size.height * 0.24f)
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    listOf(Color(0x3614B8A6), Color.Transparent),
+                    center = Offset(size.width * 0.16f, size.height * 0.82f),
+                    radius = size.width * 0.8f
+                ),
+                radius = size.width * 0.8f,
+                center = Offset(size.width * 0.16f, size.height * 0.82f)
+            )
+            val rng = Random(512)
+            repeat(18) {
+                val r = 2f + rng.nextFloat() * 6f
+                drawCircle(
+                    color = Color(0xFF67E8F9).copy(alpha = 0.08f + rng.nextFloat() * 0.10f),
+                    radius = r,
+                    center = Offset(rng.nextFloat() * size.width, rng.nextFloat() * size.height),
+                    style = Stroke(width = 1.2f)
+                )
+            }
+        }
+
+        WallpaperId.MINIMALIST_NEON_GRID -> {
+            drawRect(Brush.verticalGradient(listOf(Color(0xFF04040A), Color(0xFF0B0A18), Color(0xFF05060C))))
+            val horizonY = size.height * 0.44f
+            // Soft neon horizon line & glow
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(Color.Transparent, Color(0x28A855F7), Color(0x2606B6D4), Color.Transparent),
+                    startY = horizonY - 80f,
+                    endY = horizonY + 80f
+                )
+            )
+            val lineCol = Color(0xFF38BDF8).copy(alpha = 0.13f)
+            val vLineCol = Color(0xFFA855F7).copy(alpha = 0.14f)
+            val vanishX = size.width * 0.5f
+            // Subtle perspective radial rays below horizon
+            for (i in -5..5) {
+                val endX = vanishX + i * (size.width * 0.24f)
+                drawLine(vLineCol, Offset(vanishX, horizonY), Offset(endX, size.height), strokeWidth = 1.1f)
+            }
+            // Perspective horizontal depth lines
+            var stepY = 12f
+            var y = horizonY
+            while (y < size.height) {
+                drawLine(lineCol, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
+                y += stepY
+                stepY *= 1.32f
+            }
+            drawLine(Color(0xFF00E5FF).copy(alpha = 0.28f), Offset(0f, horizonY), Offset(size.width, horizonY), strokeWidth = 1.4f)
+        }
+
+        WallpaperId.SOFT_STARLIGHT_BLACK -> {
+            drawRect(Color(0xFF030306))
+            drawCircle(
+                brush = Brush.radialGradient(
+                    listOf(Color(0x1E6366F1), Color.Transparent),
+                    center = Offset(size.width * 0.5f, size.height * 0.3f),
+                    radius = size.width * 0.9f
+                ),
+                radius = size.width * 0.9f,
+                center = Offset(size.width * 0.5f, size.height * 0.3f)
+            )
+            val rng = Random(777)
+            repeat(34) { idx ->
+                val sx = rng.nextFloat() * size.width
+                val sy = rng.nextFloat() * size.height
+                val isBokeh = idx % 7 == 0
+                val r = if (isBokeh) 6f + rng.nextFloat() * 14f else 1.2f + rng.nextFloat() * 2.2f
+                val alpha = if (isBokeh) 0.06f + rng.nextFloat() * 0.06f else 0.16f + rng.nextFloat() * 0.32f
+                val col = when (idx % 4) {
+                    0 -> Color(0xFFC4B5FD).copy(alpha = alpha)
+                    1 -> Color(0xFF6EE7B7).copy(alpha = alpha)
+                    else -> Color.White.copy(alpha = alpha)
+                }
+                drawCircle(col, radius = r, center = Offset(sx, sy))
+            }
+        }
+
+        WallpaperId.SMOKED_GLASS_GRADIENT -> {
+            drawRect(Brush.verticalGradient(listOf(Color(0xFF101218), Color(0xFF1A1E28), Color(0xFF0B0D12))))
+            // Soft diagonal frosted light shafts
+            val rayA = Path().apply {
+                moveTo(0f, 0f)
+                lineTo(size.width * 0.45f, 0f)
+                lineTo(size.width * 0.12f, size.height)
+                lineTo(0f, size.height)
+                close()
+            }
+            drawPath(
+                rayA,
+                Brush.linearGradient(
+                    listOf(Color.White.copy(alpha = 0.075f), Color.Transparent),
+                    start = Offset(0f, 0f),
+                    end = Offset(size.width * 0.45f, size.height * 0.8f)
+                )
+            )
+            val rayB = Path().apply {
+                moveTo(size.width * 0.65f, 0f)
+                lineTo(size.width, 0f)
+                lineTo(size.width, size.height * 0.72f)
+                lineTo(size.width * 0.38f, size.height)
+                close()
+            }
+            drawPath(
+                rayB,
+                Brush.linearGradient(
+                    listOf(Color(0xFF94A3B8).copy(alpha = 0.08f), Color.Transparent),
+                    start = Offset(size.width, 0f),
+                    end = Offset(size.width * 0.38f, size.height)
+                )
+            )
+            // Faint top & bottom edge tint
+            drawRect(
+                Brush.verticalGradient(
+                    listOf(Color.White.copy(alpha = 0.04f), Color.Transparent, Color.Black.copy(alpha = 0.28f))
+                )
+            )
         }
     }
 }
