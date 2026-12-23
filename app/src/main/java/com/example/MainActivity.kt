@@ -61,12 +61,16 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.FunChatStore
 import com.example.model.LiveRoomConfig
+import com.example.network.AppUpdateInfo
+import com.example.network.AppUpdateManager
 import com.example.ui.FunChatViewModel
 import com.example.ui.canvas.VibeBombOverlay
 import com.example.ui.canvas.funChatIllustratedWallpaper
+import com.example.ui.components.AppUpdateDialog
 import com.example.ui.components.PinLockOverlay
 import com.example.ui.screens.ChatScreen
 import com.example.ui.screens.ChatsListScreen
@@ -74,6 +78,8 @@ import com.example.ui.screens.MemoryWallScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.ThemesScreen
 import com.example.ui.theme.FunChatTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 private enum class FunTab(val label: String, val icon: ImageVector, val testTag: String) {
     CHATS("Chats", Icons.Rounded.ChatBubble, "nav_chats"),
@@ -85,6 +91,10 @@ private enum class FunTab(val label: String, val icon: ImageVector, val testTag:
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Clean up any previously downloaded update APKs once on cold launch
+        lifecycleScope.launch(Dispatchers.IO) {
+            AppUpdateManager.cleanupOldUpdates(applicationContext)
+        }
         // Fail-closed synchronous check BEFORE setContent so no chat frame ever flashes when locked
         val initialLocked = FunChatStore.isAppLockEnabledSync(this)
         enableEdgeToEdge()
@@ -102,6 +112,15 @@ fun FunChatRoot(
     val state by vm.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var currentTab by rememberSaveable { mutableStateOf(FunTab.CHATS) }
+    var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+
+    // Silent update check once per app start (never blocks UI or spams errors offline)
+    LaunchedEffect(Unit) {
+        val update = AppUpdateManager.checkForNewerVersion(BuildConfig.VERSION_CODE)
+        if (update != null) {
+            availableUpdate = update
+        }
+    }
 
     // Trigger PIN lock immediately on backgrounding (ON_PAUSE and ON_STOP) and resume sync on ON_START
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -319,6 +338,7 @@ fun FunChatRoot(
                                                 onExportBackup = vm::createEncryptedBackupPayload,
                                                 onRestoreBackup = vm::restoreFromEncryptedBackup,
                                                 onWipeAllData = vm::wipeAllLocalData,
+                                                onUpdateAvailable = { info -> availableUpdate = info },
                                                 modifier = contentMod
                                             )
                                         }
@@ -333,6 +353,14 @@ fun FunChatRoot(
                         vibeType = state.activeVibe,
                         triggerKey = state.vibeTriggerKey,
                         onFinished = vm::clearVibeOverlay
+                    )
+                }
+
+                val updateToShow = availableUpdate
+                if (updateToShow != null) {
+                    AppUpdateDialog(
+                        updateInfo = updateToShow,
+                        onDismiss = { availableUpdate = null }
                     )
                 }
             }

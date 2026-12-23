@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PhonelinkSetup
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.AlertDialog
@@ -64,7 +65,13 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.res.stringResource
 import com.example.AppConfig
+import com.example.BuildConfig
+import com.example.R
+import com.example.network.AppUpdateInfo
+import com.example.network.AppUpdateManager
+import com.example.network.UpdateCheckResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -96,6 +103,7 @@ fun SettingsScreen(
     onExportBackup: suspend (String) -> Result<String> = { Result.failure(IllegalStateException("Backup unavailable")) },
     onRestoreBackup: suspend (String, String) -> Result<Unit> = { _, _ -> Result.failure(IllegalStateException("Restore unavailable")) },
     onWipeAllData: () -> Unit,
+    onUpdateAvailable: (AppUpdateInfo) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val palette = LocalFunPalette.current
@@ -122,6 +130,13 @@ fun SettingsScreen(
     var backupBusy by remember { mutableStateOf(false) }
     var backupStatus by remember { mutableStateOf<String?>(null) }
     var backupIsError by remember { mutableStateOf(false) }
+
+    // Manual update check state
+    val upToDateMsg = stringResource(R.string.update_up_to_date)
+    val checkFailedMsg = stringResource(R.string.update_check_failed)
+    var checkingUpdates by remember { mutableStateOf(false) }
+    var updateStatusText by remember { mutableStateOf<String?>(null) }
+    var updateStatusIsError by remember { mutableStateOf(false) }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/octet-stream")
@@ -512,6 +527,101 @@ fun SettingsScreen(
                         Icon(Icons.Rounded.DeleteForever, contentDescription = null)
                         Spacer(Modifier.height(0.dp))
                         Text("  Wipe All Chats & Local Data")
+                    }
+                }
+            }
+        }
+
+        // App Version & Self-Update Footer
+        item {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.app_name),
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                            )
+                            Text(
+                                text = stringResource(
+                                    R.string.app_version_format,
+                                    BuildConfig.VERSION_NAME,
+                                    BuildConfig.VERSION_CODE
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag("settings_version_text")
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        OutlinedButton(
+                            onClick = {
+                                if (checkingUpdates) return@OutlinedButton
+                                checkingUpdates = true
+                                updateStatusText = null
+                                scope.launch {
+                                    when (val res = AppUpdateManager.checkForUpdateResult(BuildConfig.VERSION_CODE)) {
+                                        is UpdateCheckResult.UpdateAvailable -> {
+                                            updateStatusText = null
+                                            onUpdateAvailable(res.info)
+                                        }
+
+                                        is UpdateCheckResult.UpToDate -> {
+                                            updateStatusIsError = false
+                                            updateStatusText = upToDateMsg
+                                        }
+
+                                        is UpdateCheckResult.Failed -> {
+                                            updateStatusIsError = true
+                                            updateStatusText = checkFailedMsg
+                                        }
+                                    }
+                                    checkingUpdates = false
+                                }
+                            },
+                            enabled = !checkingUpdates,
+                            modifier = Modifier.testTag("check_for_updates_button")
+                        ) {
+                            if (checkingUpdates) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.checking_for_updates))
+                            } else {
+                                Icon(
+                                    Icons.Rounded.SystemUpdate,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.check_for_updates))
+                            }
+                        }
+                    }
+
+                    if (!updateStatusText.isNullOrBlank()) {
+                        Text(
+                            text = updateStatusText!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (updateStatusIsError) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                palette.colorScheme.primary
+                            }
+                        )
                     }
                 }
             }

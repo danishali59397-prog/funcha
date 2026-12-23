@@ -21,13 +21,22 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Ensure debug keystore exists
+      - name: Restore persistent signing keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
-          if [ ! -f debug.keystore ]; then
-            keytool -genkey -v -keystore debug.keystore -storepass android \
-              -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
-              -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "Decoding keystore from GitHub secret KEYSTORE_BASE64..."
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > debug.keystore
+          elif [ -f debug.keystore.base64 ]; then
+            echo "Decoding committed persistent debug.keystore.base64..."
+            tr -d '\r\n ' < debug.keystore.base64 | base64 --decode > debug.keystore
+          else
+            echo "::error::No persistent keystore found (set KEYSTORE_BASE64 secret or commit debug.keystore.base64). Refusing to generate a random key."
+            exit 1
           fi
+          echo "Signing certificate SHA-256:"
+          keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA256:|SHA-256:" || true
 
       - name: Ensure Gradle wrapper is executable
         run: chmod +x gradlew || true
