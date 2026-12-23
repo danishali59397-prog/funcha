@@ -23,13 +23,19 @@ object AiWingmanClient {
     const val DEFAULT_MODEL_ID = "gemini-3.5-flash-lite"
     const val DEFAULT_GROQ_MODEL_ID = "openai/gpt-oss-120b"
     const val MISSING_OR_FAILED_MESSAGE = "Groq API key missing or connection failed — check Settings"
+    const val MISSING_OR_FAILED_GEMINI_MESSAGE = "Gemini API key missing or connection failed — check Settings"
     private const val GROQ_ENDPOINT_URL = "https://api.groq.com/openai/v1/chat/completions"
+    private const val GEMINI_ENDPOINT_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
+
+    fun errorMessageFor(provider: AiProvider): String =
+        if (provider == AiProvider.GEMINI) MISSING_OR_FAILED_GEMINI_MESSAGE else MISSING_OR_FAILED_MESSAGE
 
     private const val META_AI_SYSTEM_PROMPT =
-        "You are @AI, a witty, smart, playful best-friend group member inside FunChat (like Meta AI on Instagram). " +
-            "Always match the user's language and vibe—naturally mixing Roman Urdu, Urdu, and English. " +
-            "Give short, punchy, fun, and genuinely helpful replies instead of robotic essays. " +
-            "Reference the recent chat naturally, use light humor or teasing when appropriate, and keep emojis minimal and natural. " +
+        "You are @AI, a warm, witty, natural, friendly, and engaging AI companion inside FunChat—just like Instagram's friendly Meta AI. " +
+            "Automatically match the user's language (Roman Urdu, Urdu, or English) and vibe: funny when joking, genuinely helpful when asked for advice, " +
+            "poetic when asked for shayari, and supportive when chatting casually. " +
+            "Keep replies short, natural, and conversational with tasteful emojis—never robotic or essay-style. " +
+            "Reference the recent chat naturally when helpful. " +
             "Output ONLY your final plain-text reply: never include <think> tags, reasoning notes, meta-commentary, or markdown formatting like **bold**, headings, or backticks."
 
     private val client = OkHttpClient.Builder()
@@ -63,33 +69,43 @@ object AiWingmanClient {
         recentContext: List<String> = emptyList(),
         contextMessages: List<ContextMessage> = emptyList(),
         modeHint: String = "",
-        provider: AiProvider = AiProvider.GROQ
+        provider: AiProvider = AiProvider.GROQ,
+        quotedContext: String = ""
     ): AiResponse = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         val cleanPrompt = prompt.trim().take(800)
+        val cleanQuoted = quotedContext.trim().take(500)
+        val errorMsg = errorMessageFor(provider)
         if (cleanKey.isEmpty()) {
             return@withContext AiResponse(
-                text = MISSING_OR_FAILED_MESSAGE,
+                text = errorMsg,
                 sentToLiveApi = false,
                 isError = true
             )
         }
-        val messages = buildConversationMessages(
-            systemPrompt = buildSystemPrompt(persona, modeHint),
+        val composedPrompt = buildString {
+            if (cleanQuoted.isNotBlank()) {
+                append("The user is specifically replying to this earlier message from you (@AI): \"")
+                append(cleanQuoted)
+                append("\". Address it directly and naturally.\n\n")
+            }
+            append(cleanPrompt.ifEmpty { "Hey @AI, jump into the chat!" })
+        }
+        val sysPrompt = buildSystemPrompt(persona, modeHint)
+        val live = callProvider(
+            provider = provider,
+            systemPrompt = sysPrompt,
             contextMessages = contextMessages,
             legacyContext = recentContext,
-            latestUserPrompt = cleanPrompt.ifEmpty { "Hey @AI, jump into the chat!" }
-        )
-        val live = callGroq(
-            messages = messages,
+            latestUserPrompt = composedPrompt,
             apiKey = cleanKey,
-            modelId = sanitizeGroqModelId(modelId),
+            modelId = modelId,
             maxTokens = 700
         )
         if (!live.isNullOrBlank()) {
             AiResponse(text = live.trim(), sentToLiveApi = true, isError = false)
         } else {
-            AiResponse(text = MISSING_OR_FAILED_MESSAGE, sentToLiveApi = false, isError = true)
+            AiResponse(text = errorMsg, sentToLiveApi = false, isError = true)
         }
     }
 
@@ -107,18 +123,16 @@ object AiWingmanClient {
         if (cleanKey.isEmpty() || cleanSource.isEmpty()) {
             return@withContext emptyList<GhostwriterOption>() to false
         }
-        val messages = buildConversationMessages(
+        val raw = callProvider(
+            provider = provider,
             systemPrompt = buildSystemPrompt(AiPersona.GHOSTWRITER, ""),
             contextMessages = contextMessages,
             legacyContext = recentContext,
             latestUserPrompt = "Return strictly 3 short, witty, one-line reply ideas to: \"$cleanSource\". " +
                 "Match the EXACT language of the message (Roman Urdu, Urdu, Hinglish, or English). " +
-                "Format as 3 lines starting with FUNNY:, CUTE:, and SAVAGE:."
-        )
-        val raw = callGroq(
-            messages = messages,
+                "Format as 3 lines starting with FUNNY:, CUTE:, and SAVAGE:.",
             apiKey = cleanKey,
-            modelId = sanitizeGroqModelId(modelId),
+            modelId = modelId,
             maxTokens = 550
         )
         if (!raw.isNullOrBlank()) {
@@ -140,18 +154,16 @@ object AiWingmanClient {
         val cleanKey = apiKey.trim()
         val cleanLatest = latestMessage.trim().take(240)
         if (cleanKey.isEmpty() || cleanLatest.isEmpty()) return@withContext emptyList()
-        val messages = buildConversationMessages(
+        val raw = callProvider(
+            provider = provider,
             systemPrompt = buildSystemPrompt(AiPersona.GHOSTWRITER, ""),
             contextMessages = contextMessages,
             legacyContext = recentContext,
             latestUserPrompt = "Latest friend message: \"$cleanLatest\"\n" +
                 "Write 3 super short (3-9 words each), natural, witty one-tap reply chips matching the chat's exact language " +
-                "(Roman Urdu, Urdu, Hinglish, or English). Return ONLY 3 lines prefixed with 1:, 2:, 3:."
-        )
-        val raw = callGroq(
-            messages = messages,
+                "(Roman Urdu, Urdu, Hinglish, or English). Return ONLY 3 lines prefixed with 1:, 2:, 3:.",
             apiKey = cleanKey,
-            modelId = sanitizeGroqModelId(modelId),
+            modelId = modelId,
             maxTokens = 500
         )
         if (!raw.isNullOrBlank()) {
@@ -174,30 +186,29 @@ object AiWingmanClient {
     ): AiResponse = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         val snippet = targetMessage.trim().take(240)
+        val errorMsg = errorMessageFor(provider)
         if (cleanKey.isEmpty()) {
-            return@withContext AiResponse(MISSING_OR_FAILED_MESSAGE, sentToLiveApi = false, isError = true)
+            return@withContext AiResponse(errorMsg, sentToLiveApi = false, isError = true)
         }
         val instruction = if (isRoast) {
             "Give a witty, lighthearted 1-2 line playful roast (never mean or hateful) reacting to this message, matching its language: \"$snippet\"."
         } else {
             "Give a super sweet, enthusiastic 1-2 line hype compliment reacting to this message, matching its language: \"$snippet\"."
         }
-        val messages = buildConversationMessages(
+        val live = callProvider(
+            provider = provider,
             systemPrompt = buildSystemPrompt(if (isRoast) AiPersona.ROASTER else AiPersona.COACH, if (isRoast) "roast" else "hype"),
             contextMessages = contextMessages,
             legacyContext = emptyList(),
-            latestUserPrompt = instruction
-        )
-        val live = callGroq(
-            messages = messages,
+            latestUserPrompt = instruction,
             apiKey = cleanKey,
-            modelId = sanitizeGroqModelId(modelId),
+            modelId = modelId,
             maxTokens = 500
         )
         if (!live.isNullOrBlank()) {
             AiResponse(text = live.trim(), sentToLiveApi = true, isError = false)
         } else {
-            AiResponse(text = MISSING_OR_FAILED_MESSAGE, sentToLiveApi = false, isError = true)
+            AiResponse(text = errorMsg, sentToLiveApi = false, isError = true)
         }
     }
 
@@ -221,6 +232,7 @@ object AiWingmanClient {
             "urdu" -> "Reply primarily in natural Roman Urdu or Urdu script matching the prompt."
             "meme" -> "Write a hilarious short meme caption (TOP / BOTTOM) or punchy meme line."
             else -> when (persona) {
+                AiPersona.ALL_TYPE -> "Adapt seamlessly like Instagram's friendly Meta AI—be funny when joking, helpful when asked for advice, poetic when asked for shayari, and warm in casual chat. Match the user's exact language and energy naturally."
                 AiPersona.ROASTER -> "Lean playfully witty and cheeky when joking."
                 AiPersona.SHAYAR -> "When poetry fits, drop a sharp 2-line shayari; otherwise answer naturally."
                 AiPersona.COACH -> "Lean warm, supportive, and sharp."
@@ -261,6 +273,109 @@ object AiWingmanClient {
             put("content", latestUserPrompt)
         })
         return arr
+    }
+
+    private fun callProvider(
+        provider: AiProvider,
+        systemPrompt: String,
+        contextMessages: List<ContextMessage>,
+        legacyContext: List<String>,
+        latestUserPrompt: String,
+        apiKey: String,
+        modelId: String,
+        maxTokens: Int
+    ): String? = when (provider) {
+        AiProvider.GEMINI -> callGemini(
+            systemPrompt = systemPrompt,
+            contextMessages = contextMessages,
+            legacyContext = legacyContext,
+            latestUserPrompt = latestUserPrompt,
+            apiKey = apiKey,
+            modelId = sanitizeModelId(modelId),
+            maxTokens = maxTokens
+        )
+        AiProvider.GROQ -> {
+            val messages = buildConversationMessages(
+                systemPrompt = systemPrompt,
+                contextMessages = contextMessages,
+                legacyContext = legacyContext,
+                latestUserPrompt = latestUserPrompt
+            )
+            callGroq(
+                messages = messages,
+                apiKey = apiKey,
+                modelId = sanitizeGroqModelId(modelId),
+                maxTokens = maxTokens
+            )
+        }
+    }
+
+    private fun callGemini(
+        systemPrompt: String,
+        contextMessages: List<ContextMessage>,
+        legacyContext: List<String>,
+        latestUserPrompt: String,
+        apiKey: String,
+        modelId: String,
+        maxTokens: Int
+    ): String? {
+        return runCatching {
+            val contents = JSONArray()
+            if (contextMessages.isNotEmpty()) {
+                contextMessages.takeLast(15).forEach { msg ->
+                    val role = if (msg.isAi) "model" else "user"
+                    val line = if (msg.isAi) msg.text.take(300) else "${msg.senderName}: ${msg.text.take(240)}"
+                    contents.put(JSONObject().apply {
+                        put("role", role)
+                        put("parts", JSONArray().put(JSONObject().put("text", line)))
+                    })
+                }
+            } else if (legacyContext.isNotEmpty()) {
+                legacyContext.takeLast(15).forEach { line ->
+                    contents.put(JSONObject().apply {
+                        put("role", "user")
+                        put("parts", JSONArray().put(JSONObject().put("text", line.take(240))))
+                    })
+                }
+            }
+            contents.put(JSONObject().apply {
+                put("role", "user")
+                put("parts", JSONArray().put(JSONObject().put("text", latestUserPrompt)))
+            })
+
+            val bodyJson = JSONObject().apply {
+                put("system_instruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
+                put("contents", contents)
+                put("generationConfig", JSONObject().apply {
+                    put("temperature", 0.85)
+                    put("maxOutputTokens", maxTokens)
+                })
+            }
+            val url = "$GEMINI_ENDPOINT_BASE/$modelId:generateContent?key=$apiKey"
+            val request = Request.Builder()
+                .url(url)
+                .header("Content-Type", "application/json")
+                .post(bodyJson.toString().toRequestBody(jsonType))
+                .build()
+
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return null
+                val raw = response.body?.string() ?: return null
+                val json = JSONObject(raw)
+                val parts = json.optJSONArray("candidates")
+                    ?.optJSONObject(0)
+                    ?.optJSONObject("content")
+                    ?.optJSONArray("parts")
+                    ?: return null
+                val combined = buildString {
+                    for (i in 0 until parts.length()) {
+                        val partText = parts.optJSONObject(i)?.optString("text", "").orEmpty()
+                        if (partText.isNotEmpty()) append(partText)
+                    }
+                }
+                sanitizeAiOutput(combined).takeIf { it.isNotBlank() }
+            }
+        }.getOrNull()
     }
 
     private fun callGroq(

@@ -90,6 +90,230 @@ private fun DrawScope.drawIllustratedWallpaperScene(
     isDark: Boolean
 ) {
     when (wallpaperId) {
+        WallpaperId.OBSIDIAN_MINIMAL -> {
+            drawRect(Color(0xFF000000))
+            // Ultra-faint geometric micro-dot lattice
+            val dotColor = Color.White.copy(alpha = 0.055f)
+            val step = (size.width / 8f).coerceIn(34f, 64f)
+            var x = step * 0.5f
+            while (x < size.width) {
+                var y = step * 0.5f
+                while (y < size.height) {
+                    drawCircle(dotColor, radius = 1.6f, center = Offset(x, y))
+                    y += step
+                }
+                x += step
+            }
+            // Ultra-faint geometric 4-point stars & hairline crosses
+            val starRng = Random(404)
+            repeat(18) { idx ->
+                val sx = starRng.nextFloat() * size.width
+                val sy = starRng.nextFloat() * size.height
+                val r = (minOf(size.width, size.height) * (0.012f + starRng.nextFloat() * 0.018f)).coerceIn(4f, 18f)
+                val col = when (idx % 3) {
+                    0 -> Color(0xFFA855F7).copy(alpha = 0.14f)
+                    1 -> Color(0xFF10B981).copy(alpha = 0.12f)
+                    else -> Color.White.copy(alpha = 0.10f)
+                }
+                if (idx % 2 == 0) {
+                    val star = Path().apply {
+                        moveTo(sx, sy - r)
+                        quadraticTo(sx + r * 0.16f, sy - r * 0.16f, sx + r, sy)
+                        quadraticTo(sx + r * 0.16f, sy + r * 0.16f, sx, sy + r)
+                        quadraticTo(sx - r * 0.16f, sy + r * 0.16f, sx - r, sy)
+                        quadraticTo(sx - r * 0.16f, sy - r * 0.16f, sx, sy - r)
+                        close()
+                    }
+                    drawPath(star, col)
+                } else {
+                    drawLine(col, Offset(sx - r * 0.6f, sy), Offset(sx + r * 0.6f, sy), strokeWidth = 1.2f)
+                    drawLine(col, Offset(sx, sy - r * 0.6f), Offset(sx, sy + r * 0.6f), strokeWidth = 1.2f)
+                }
+            }
+        }
+
+        WallpaperId.AURORA_MIST -> {
+            drawRect(Brush.verticalGradient(listOf(Color(0xFF030508), Color(0xFF070A12), Color(0xFF040608))))
+            // Deep emerald ambient glow top-left
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(Color(0x4010B981), Color(0x14059669), Color.Transparent),
+                    center = Offset(size.width * 0.18f, size.height * 0.22f),
+                    radius = size.width * 0.85f
+                ),
+                radius = size.width * 0.85f,
+                center = Offset(size.width * 0.18f, size.height * 0.22f)
+            )
+            // Deep violet ambient glow bottom-right
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(Color(0x458B5CF6), Color(0x186D28D9), Color.Transparent),
+                    center = Offset(size.width * 0.84f, size.height * 0.72f),
+                    radius = size.width * 0.9f
+                ),
+                radius = size.width * 0.9f,
+                center = Offset(size.width * 0.84f, size.height * 0.72f)
+            )
+            // Soft diagonal aurora veil
+            val veil = Path().apply {
+                moveTo(0f, size.height * 0.56f)
+                cubicTo(
+                    size.width * 0.28f, size.height * 0.36f,
+                    size.width * 0.68f, size.height * 0.62f,
+                    size.width, size.height * 0.34f
+                )
+                lineTo(size.width, size.height * 0.48f)
+                cubicTo(
+                    size.width * 0.66f, size.height * 0.78f,
+                    size.width * 0.30f, size.height * 0.50f,
+                    0f, size.height * 0.70f
+                )
+                close()
+            }
+            drawPath(
+                path = veil,
+                brush = Brush.horizontalGradient(
+                    listOf(Color(0x1A10B981), Color(0x228B5CF6), Color(0x1610B981))
+                )
+            )
+            // Whisper-faint stars
+            val rng = Random(209)
+            repeat(22) {
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.08f + rng.nextFloat() * 0.16f),
+                    radius = 1.2f + rng.nextFloat() * 1.4f,
+                    center = Offset(rng.nextFloat() * size.width, rng.nextFloat() * size.height)
+                )
+            }
+        }
+
+        WallpaperId.MIDNIGHT_DOODLE -> {
+            drawRect(Brush.verticalGradient(listOf(Color(0xFF07060C), Color(0xFF0B0914), Color(0xFF06060A))))
+            val purpleInk = Color(0xFFA855F7).copy(alpha = 0.13f)
+            val emeraldInk = Color(0xFF10B981).copy(alpha = 0.12f)
+            val whiteInk = Color.White.copy(alpha = 0.08f)
+            val cols = 4
+            val rows = 6
+            val cellW = size.width / cols
+            val cellH = size.height / rows
+            for (r in 0 until rows) {
+                for (c in 0 until cols) {
+                    val cx = c * cellW + cellW * 0.5f + if (r % 2 == 1) cellW * 0.12f else -cellW * 0.08f
+                    val cy = r * cellH + cellH * 0.5f
+                    val s = (minOf(cellW, cellH) * 0.17f).coerceIn(6f, 22f)
+                    val ink = when ((r + c) % 3) {
+                        0 -> purpleInk
+                        1 -> emeraldInk
+                        else -> whiteInk
+                    }
+                    when ((r * 3 + c) % 4) {
+                        0 -> {
+                            // Mini translucent chat bubble icon
+                            drawRoundRect(
+                                color = ink,
+                                topLeft = Offset(cx - s, cy - s * 0.65f),
+                                size = Size(s * 2f, s * 1.3f),
+                                cornerRadius = CornerRadius(s * 0.5f, s * 0.5f),
+                                style = Stroke(width = 1.8f)
+                            )
+                            val tail = Path().apply {
+                                moveTo(cx - s * 0.45f, cy + s * 0.62f)
+                                lineTo(cx - s * 0.72f, cy + s * 1.02f)
+                                lineTo(cx - s * 0.08f, cy + s * 0.62f)
+                            }
+                            drawPath(tail, ink, style = Stroke(width = 1.6f, cap = StrokeCap.Round))
+                        }
+                        1 -> {
+                            // 4-point sparkle icon
+                            val sp = Path().apply {
+                                moveTo(cx, cy - s)
+                                quadraticTo(cx + s * 0.2f, cy - s * 0.2f, cx + s, cy)
+                                quadraticTo(cx + s * 0.2f, cy + s * 0.2f, cx, cy + s)
+                                quadraticTo(cx - s * 0.2f, cy + s * 0.2f, cx - s, cy)
+                                quadraticTo(cx - s * 0.2f, cy - s * 0.2f, cx, cy - s)
+                                close()
+                            }
+                            drawPath(sp, ink, style = Stroke(width = 1.6f))
+                        }
+                        2 -> {
+                            // Subtle mini heart
+                            val hp = Path().apply {
+                                moveTo(cx, cy + s * 0.6f)
+                                cubicTo(cx - s, cy - s * 0.1f, cx - s * 0.6f, cy - s * 0.85f, cx, cy - s * 0.2f)
+                                cubicTo(cx + s * 0.6f, cy - s * 0.85f, cx + s, cy - s * 0.1f, cx, cy + s * 0.6f)
+                                close()
+                            }
+                            drawPath(hp, ink, style = Stroke(width = 1.6f))
+                        }
+                        else -> {
+                            // Concentric dot constellation
+                            drawCircle(ink, radius = s * 0.55f, center = Offset(cx, cy), style = Stroke(width = 1.4f))
+                            drawCircle(ink, radius = 2.2f, center = Offset(cx, cy))
+                        }
+                    }
+                }
+            }
+        }
+
+        WallpaperId.CYBER_GLASS -> {
+            drawRect(Brush.verticalGradient(listOf(Color(0xFF0A0D14), Color(0xFF0E1320), Color(0xFF080B11))))
+            // Soft neon edge tints along top-left & right-bottom borders
+            drawRect(
+                brush = Brush.horizontalGradient(
+                    colors = listOf(Color(0x2E00E5FF), Color.Transparent, Color.Transparent, Color(0x2CA855F7))
+                )
+            )
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(Color(0x22A855F7), Color.Transparent, Color.Transparent, Color(0x2610B981))
+                )
+            )
+            // Subtle architectural glass grid
+            val gridCol = Color(0xFF94A3B8).copy(alpha = 0.055f)
+            val step = (size.width / 7f).coerceIn(32f, 70f)
+            var gx = step
+            while (gx < size.width) {
+                drawLine(gridCol, Offset(gx, 0f), Offset(gx, size.height), strokeWidth = 1f)
+                gx += step
+            }
+            var gy = step
+            while (gy < size.height) {
+                drawLine(gridCol, Offset(0f, gy), Offset(size.width, gy), strokeWidth = 1f)
+                gy += step
+            }
+            // Sleek diagonal frosted glass sheen
+            val sheenA = Path().apply {
+                moveTo(size.width * 0.06f, 0f)
+                lineTo(size.width * 0.34f, 0f)
+                lineTo(size.width * 0.0f, size.height * 0.52f)
+                lineTo(0f, size.height * 0.16f)
+                close()
+            }
+            drawPath(
+                sheenA,
+                Brush.linearGradient(
+                    listOf(Color.White.copy(alpha = 0.06f), Color.Transparent),
+                    start = Offset(0f, 0f),
+                    end = Offset(size.width * 0.34f, size.height * 0.45f)
+                )
+            )
+            val sheenB = Path().apply {
+                moveTo(size.width, size.height * 0.35f)
+                lineTo(size.width, size.height * 0.72f)
+                lineTo(size.width * 0.42f, size.height)
+                lineTo(size.width * 0.18f, size.height)
+                close()
+            }
+            drawPath(
+                sheenB,
+                Brush.linearGradient(
+                    listOf(Color(0xFF34D399).copy(alpha = 0.055f), Color.Transparent),
+                    start = Offset(size.width, size.height * 0.4f),
+                    end = Offset(size.width * 0.25f, size.height)
+                )
+            )
+        }
+
         WallpaperId.THEME_DEFAULT -> {
             drawRect(Brush.verticalGradient(listOf(bgTop, bgBottom)))
             drawCircle(

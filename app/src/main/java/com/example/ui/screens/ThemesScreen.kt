@@ -37,6 +37,8 @@ import com.example.model.BubbleStyle
 import com.example.model.FunThemeId
 import com.example.model.WallpaperId
 import com.example.ui.canvas.WallpaperMiniPreview
+import com.example.ui.theme.bubbleBorderFor
+import com.example.ui.theme.bubbleGradientFor
 import com.example.ui.theme.bubbleShapeFor
 import com.example.ui.theme.funPaletteFor
 
@@ -110,33 +112,47 @@ fun ThemesScreen(
                             }
                         }
 
-                        // Mini live bubble preview
+                        // Mini live bubble preview with gradient fills & stylish rims
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            val inShape = bubbleShapeFor(currentBubbleStyle, isMe = false)
+                            val outShape = bubbleShapeFor(currentBubbleStyle, isMe = true)
                             Surface(
-                                shape = bubbleShapeFor(currentBubbleStyle, isMe = false),
-                                color = preview.friendBubble
+                                shape = inShape,
+                                color = Color.Transparent,
+                                border = bubbleBorderFor(preview, currentBubbleStyle, isMe = false, isAi = false)
                             ) {
-                                Text(
-                                    "Chai time? ☕",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = preview.onFriendBubble,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .background(bubbleGradientFor(preview, isMe = false, isAi = false), inShape)
+                                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                                ) {
+                                    Text(
+                                        "Chai time? ☕",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = preview.onFriendBubble
+                                    )
+                                }
                             }
                             Surface(
-                                shape = bubbleShapeFor(currentBubbleStyle, isMe = true),
-                                color = preview.myBubble
+                                shape = outShape,
+                                color = Color.Transparent,
+                                border = bubbleBorderFor(preview, currentBubbleStyle, isMe = true, isAi = false)
                             ) {
-                                Text(
-                                    "Always ready! 🔥",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = preview.onMyBubble,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .background(bubbleGradientFor(preview, isMe = true, isAi = false), outShape)
+                                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                                ) {
+                                    Text(
+                                        "Always ready! 🔥",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = preview.onMyBubble
+                                    )
+                                }
                             }
                         }
                     }
@@ -177,33 +193,70 @@ fun ThemesScreen(
                         wallpaperId = wp,
                         modifier = Modifier.fillMaxSize()
                     )
-                    Row(
+                    val previewPalette = funPaletteFor(currentTheme)
+                    Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(Color.Black.copy(alpha = 0.28f))
-                            .padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                            .background(Color.Black.copy(alpha = 0.22f))
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = wp.title,
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = Color.White
-                            )
-                            Text(
-                                text = wp.subtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color.White.copy(alpha = 0.85f)
-                            )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = wp.title,
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = Color.White
+                                )
+                                Text(
+                                    text = wp.subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.White.copy(alpha = 0.85f)
+                                )
+                            }
+                            if (selected) {
+                                Icon(
+                                    Icons.Rounded.CheckCircle,
+                                    contentDescription = "Selected wallpaper",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                            }
                         }
-                        if (selected) {
-                            Icon(
-                                Icons.Rounded.CheckCircle,
-                                contentDescription = "Selected wallpaper",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(26.dp)
-                            )
+                        // Live mini bubble overlay so user sees contrast directly over wallpaper
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val inShape = bubbleShapeFor(currentBubbleStyle, isMe = false)
+                            val outShape = bubbleShapeFor(currentBubbleStyle, isMe = true)
+                            Box(
+                                modifier = Modifier
+                                    .background(bubbleGradientFor(previewPalette, isMe = false, isAi = false, alpha = 0.92f), inShape)
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = "Salam!",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = previewPalette.onFriendBubble
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .background(bubbleGradientFor(previewPalette, isMe = true, isAi = false, alpha = 0.94f), outShape)
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = "Looks clean ✨",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = previewPalette.onMyBubble
+                                )
+                            }
                         }
                     }
                 }

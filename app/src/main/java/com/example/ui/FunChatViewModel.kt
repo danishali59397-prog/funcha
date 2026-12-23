@@ -134,7 +134,10 @@ data class FunChatUiState(
         get() {
             val chat = activeChat ?: return "Ready"
             return when (chat.type) {
-                ChatType.SOLO_AI -> if (settings.groqApiKey.isBlank()) "Add Groq key in Settings" else "Private • Groq"
+                ChatType.SOLO_AI -> {
+                    val label = settings.aiProvider.label
+                    if (settings.activeAiApiKey.isBlank()) "Add $label key in Settings" else "Private • $label"
+                }
                 ChatType.DEMO_BOT -> "Demo Mode"
                 ChatType.PRIVATE_ROOM, ChatType.GROUP_ROOM -> {
                     syncStatusByChat[chat.id] ?: if (chat.roomConfig.enabled) {
@@ -762,21 +765,27 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
 
         clearReplySuggestions(chat.id)
 
-        // Solo @AI Chat ALWAYS replies as @AI (strictly local, never synced)
-        if (chat.type == ChatType.SOLO_AI) {
-            val (modeHint, cleanPrompt) = parseAiModeAndPrompt(text)
-            appendUserMessage(chat.id, text, effect, unlockAtMs)
-            _uiState.update { it.copy(selectedEffect = MessageEffect.NORMAL, replyTargetByChat = it.replyTargetByChat - chat.id) }
-            summonAiInChat(chat.id, cleanPrompt, _uiState.value.settings.defaultPersona, modeHint)
-            return
-        }
+        val replyTarget = _uiState.value.replyTargetByChat[chat.id]
+        val isReplyingToAi = replyTarget?.sender == MessageSender.AI
+        val shouldTriggerAi = chat.type == ChatType.SOLO_AI ||
+            containsExplicitAiMention(text) ||
+            isReplyingToAi
 
-        // Explicit @AI trigger anywhere inside a 1-on-1 or Group room (only sender calls Groq & pushes shared reply)
-        if (containsExplicitAiMention(text)) {
+        // Trigger Groq @AI for: (a) Solo @AI chat, (b) explicit @AI mention, or (c) reply/quote to an AI message
+        if (shouldTriggerAi) {
             val (modeHint, cleanPrompt) = parseAiModeAndPrompt(text)
+            val quotedText = replyTarget?.text.orEmpty()
+            val quotedId = replyTarget?.id
             appendUserMessage(chat.id, text, effect, unlockAtMs)
             _uiState.update { it.copy(selectedEffect = MessageEffect.NORMAL, replyTargetByChat = it.replyTargetByChat - chat.id) }
-            summonAiInChat(chat.id, cleanPrompt, _uiState.value.settings.defaultPersona, modeHint)
+            summonAiInChat(
+                chatId = chat.id,
+                prompt = cleanPrompt,
+                persona = _uiState.value.settings.defaultPersona,
+                modeHint = modeHint,
+                quotedMessage = quotedText,
+                quotedMessageId = quotedId
+            )
             return
         }
 
@@ -855,23 +864,40 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
-    private fun buildAiContextMessages(chatId: String): List<AiWingmanClient.ContextMessage> {
-        return _uiState.value.messagesByChat[chatId].orEmpty()
+    private fun buildAiContextMessages(
+        chatId: String,
+        quotedMessageId: String? = null,
+        quotedMessageText: String = ""
+    ): List<AiWingmanClient.ContextMessage> {
+        val recent = _uiState.value.messagesByChat[chatId].orEmpty()
             .filter {
                 it.sender != MessageSender.SYSTEM &&
                     !it.viewOnceBurned &&
                     !it.decryptError &&
                     it.text.isNotBlank() &&
-                    it.text != AiWingmanClient.MISSING_OR_FAILED_MESSAGE
+                    it.text != AiWingmanClient.MISSING_OR_FAILED_MESSAGE &&
+                    it.text != AiWingmanClient.MISSING_OR_FAILED_GEMINI_MESSAGE
             }
-            .takeLast(15)
-            .map {
+        val tail = recent.takeLast(15)
+        val hasQuotedInTail = quotedMessageId != null && tail.any { it.id == quotedMessageId }
+        val prepended = if (quotedMessageText.isNotBlank() && !hasQuotedInTail) {
+            listOf(
                 AiWingmanClient.ContextMessage(
-                    senderName = it.senderName.ifBlank { if (it.sender == MessageSender.ME) "You" else "Friend" },
-                    text = it.text,
-                    isAi = it.sender == MessageSender.AI
+                    senderName = "@AI",
+                    text = quotedMessageText,
+                    isAi = true
                 )
-            }
+            )
+        } else {
+            emptyList()
+        }
+        return prepended + tail.map {
+            AiWingmanClient.ContextMessage(
+                senderName = it.senderName.ifBlank { if (it.sender == MessageSender.ME) "You" else "Friend" },
+                text = it.text,
+                isAi = it.sender == MessageSender.AI
+            )
+        }
     }
 
     fun summonAi(prompt: String, persona: AiPersona) {
@@ -879,9 +905,16 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         summonAiInChat(chatId, prompt, persona)
     }
 
-    private fun summonAiInChat(chatId: String, prompt: String, persona: AiPersona, modeHint: String = "") {
+    private fun summonAiInChat(
+        chatId: String,
+        prompt: String,
+        persona: AiPersona,
+        modeHint: String = "",
+        quotedMessage: String = "",
+        quotedMessageId: String? = null
+    ) {
         val settings = _uiState.value.settings
-        val ctxMessages = buildAiContextMessages(chatId)
+        val ctxMessages = buildAiContextMessages(chatId, quotedMessageId, quotedMessage)
         _uiState.update {
             it.copy(
                 typingChatIds = it.typingChatIds + chatId,
@@ -893,11 +926,12 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
             val result = AiWingmanClient.generateReply(
                 prompt = prompt,
                 persona = persona,
-                apiKey = settings.groqApiKey,
-                modelId = settings.groqModelId,
+                apiKey = settings.activeAiApiKey,
+                modelId = settings.activeAiModelId,
                 contextMessages = ctxMessages,
                 modeHint = modeHint,
-                provider = AiProvider.GROQ
+                provider = settings.aiProvider,
+                quotedContext = quotedMessage
             )
             val isLiveSharedRoom = _uiState.value.chats.firstOrNull { it.id == chatId }?.isLiveRoom == true
             val aiLabel = if (isLiveSharedRoom) "AI" else if (modeHint.isNotBlank()) "@AI ${modeHint.replaceFirstChar { it.uppercase() }}" else "@AI"
@@ -926,13 +960,13 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
             val chips = AiWingmanClient.generateReplySuggestions(
                 latestMessage = latest.text,
                 recentContext = emptyList(),
-                apiKey = settings.groqApiKey,
-                modelId = settings.groqModelId,
+                apiKey = settings.activeAiApiKey,
+                modelId = settings.activeAiModelId,
                 contextMessages = ctxMessages,
-                provider = AiProvider.GROQ
+                provider = settings.aiProvider
             )
             if (chips.isEmpty()) {
-                showBanner(AiWingmanClient.MISSING_OR_FAILED_MESSAGE)
+                showBanner(AiWingmanClient.errorMessageFor(settings.aiProvider))
             }
             _uiState.update {
                 it.copy(
@@ -962,13 +996,13 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(safeHandler) {
             val (options, isLive) = AiWingmanClient.generateGhostwriter(
                 sourceMessage = messageText,
-                apiKey = settings.groqApiKey,
-                modelId = settings.groqModelId,
+                apiKey = settings.activeAiApiKey,
+                modelId = settings.activeAiModelId,
                 contextMessages = ctxMessages,
-                provider = AiProvider.GROQ
+                provider = settings.aiProvider
             )
             if (options.isEmpty()) {
-                showBanner(AiWingmanClient.MISSING_OR_FAILED_MESSAGE)
+                showBanner(AiWingmanClient.errorMessageFor(settings.aiProvider))
             }
             _uiState.update {
                 it.copy(
@@ -992,10 +1026,10 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
             val result = AiWingmanClient.generateRoastOrHype(
                 targetMessage = targetMsg.text,
                 isRoast = isRoast,
-                apiKey = settings.groqApiKey,
-                modelId = settings.groqModelId,
+                apiKey = settings.activeAiApiKey,
+                modelId = settings.activeAiModelId,
                 contextMessages = ctxMessages,
-                provider = AiProvider.GROQ
+                provider = settings.aiProvider
             )
             val aiMsg = ChatMessage(
                 id = newId(),
@@ -1774,15 +1808,15 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun setGeminiApiKey(key: String) {
         updateSettings { it.copy(geminiApiKey = key.trim()) }
-        showBanner(if (key.isBlank()) "Gemini key cleared — using offline FunPacks." else "Optional Gemini key saved locally.")
+        showBanner(if (key.isBlank()) "Gemini API key cleared." else "Gemini API key saved locally.")
     }
     fun setGroqModelId(modelId: String) {
         val clean = AiWingmanClient.sanitizeGroqModelId(modelId)
-        updateSettings { it.copy(groqModelId = clean, aiProvider = AiProvider.GROQ) }
+        updateSettings { it.copy(groqModelId = clean) }
         showBanner("Groq model set to $clean")
     }
     fun setGroqApiKey(key: String) {
-        updateSettings { it.copy(groqApiKey = key.trim(), aiProvider = AiProvider.GROQ) }
+        updateSettings { it.copy(groqApiKey = key.trim()) }
         showBanner(if (key.isBlank()) "Groq API key cleared." else "Groq API key saved locally.")
     }
     fun setSoundEnabled(enabled: Boolean) = updateSettings { it.copy(soundEnabled = enabled) }

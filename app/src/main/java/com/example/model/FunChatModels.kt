@@ -102,6 +102,7 @@ enum class SoundEffectType(val label: String, val emoji: String, val subtitle: S
 }
 
 enum class AiPersona(val label: String, val emoji: String, val hint: String) {
+    ALL_TYPE("All Type", "🌟", "Friendly Instagram-style AI for everything"),
     ROASTER("Roaster", "😂", "Playful comedy roasts"),
     SHAYAR("Shayar", "❤️", "Roman Urdu shayari"),
     COACH("Bestie Coach", "🥰", "Warm couple & friend vibes"),
@@ -127,6 +128,7 @@ enum class ChatPetType(val label: String, val emoji: String) {
 }
 
 enum class FunThemeId(val title: String, val subtitle: String, val isDark: Boolean) {
+    AMOLED_OBSIDIAN("AMOLED Obsidian Black", "Pure pitch-black, neon purple & emerald", true),
     MIDNIGHT_AURORA("Midnight Aurora", "Deep indigo & mint glow", true),
     SUNSET_LOFI("Sunset Lo-Fi", "Warm peach & twilight plum", true),
     DESI_CHAI("Desi Chai Warm", "Cardamom cream & terracotta", false),
@@ -135,6 +137,10 @@ enum class FunThemeId(val title: String, val subtitle: String, val isDark: Boole
 }
 
 enum class WallpaperId(val title: String, val subtitle: String) {
+    OBSIDIAN_MINIMAL("Obsidian Minimal", "Pure black with ultra-faint geometric stars & dots"),
+    AURORA_MIST("Aurora Mist", "Deep dark emerald & violet ambient glow"),
+    MIDNIGHT_DOODLE("Midnight Doodle", "Subtle translucent chat & sparkle icon pattern"),
+    CYBER_GLASS("Cyber Glass", "Sleek dark slate with soft neon edge tint"),
     THEME_DEFAULT("Theme Glow", "Ambient orbs & subtle dots"),
     MOONLIT_MOUNTAIN("Moonlit Mountain Sky", "Crescent moon, stars & ridge silhouettes"),
     FLORAL_BOTANICAL("Floral Dark Botanical", "Delicate vines, leaves & pastel blooms"),
@@ -450,7 +456,7 @@ data class AppSettings(
     val themeId: FunThemeId = FunThemeId.MIDNIGHT_AURORA,
     val wallpaperId: WallpaperId = WallpaperId.THEME_DEFAULT,
     val bubbleStyle: BubbleStyle = BubbleStyle.MODERN_PILL,
-    val defaultPersona: AiPersona = AiPersona.ROASTER,
+    val defaultPersona: AiPersona = AiPersona.ALL_TYPE,
     val aiProvider: AiProvider = AiProvider.GROQ,
     val offlineOnlyAi: Boolean = false,
     val geminiApiKey: String = "",

@@ -1,13 +1,16 @@
 package com.example.ui.theme
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.dp
 import com.example.model.BubbleStyle
 import com.example.model.FunThemeId
@@ -35,6 +38,42 @@ val LocalFunPalette = staticCompositionLocalOf { funPaletteFor(FunThemeId.MIDNIG
 val LocalBubbleStyle = staticCompositionLocalOf { BubbleStyle.MODERN_PILL }
 
 fun funPaletteFor(themeId: FunThemeId): FunChatPalette = when (themeId) {
+    FunThemeId.AMOLED_OBSIDIAN -> FunChatPalette(
+        id = themeId,
+        colorScheme = darkColorScheme(
+            primary = Color(0xFFA855F7),
+            onPrimary = Color(0xFFFFFFFF),
+            primaryContainer = Color(0xFF2B144A),
+            onPrimaryContainer = Color(0xFFF3E8FF),
+            secondary = Color(0xFF10B981),
+            onSecondary = Color(0xFF04261B),
+            secondaryContainer = Color(0xFF0B2E24),
+            onSecondaryContainer = Color(0xFFD1FAE5),
+            tertiary = Color(0xFF34D399),
+            onTertiary = Color(0xFF022116),
+            background = Color(0xFF000000),
+            onBackground = Color(0xFFFFFFFF),
+            surface = Color(0xFF111111),
+            onSurface = Color(0xFFFFFFFF),
+            surfaceVariant = Color(0xFF161616),
+            onSurfaceVariant = Color(0xFFB4B4C2),
+            outline = Color(0xFF322548)
+        ),
+        bgTop = Color(0xFF000000),
+        bgBottom = Color(0xFF000000),
+        orbA = Color(0x28A855F7),
+        orbB = Color(0x2410B981),
+        myBubble = Color(0xFF6D28D9),
+        onMyBubble = Color(0xFFFFFFFF),
+        friendBubble = Color(0xFF161616),
+        onFriendBubble = Color(0xFFF5F5FA),
+        aiBubble = Color(0xFF0A2620),
+        onAiBubble = Color(0xFFE6FFF7),
+        accentGlow = Color(0xFFA855F7),
+        sparkColor = Color(0xFF10B981),
+        borderColor = Color(0xFF3B2A5A)
+    )
+
     FunThemeId.MIDNIGHT_AURORA -> FunChatPalette(
         id = themeId,
         colorScheme = darkColorScheme(
@@ -249,6 +288,66 @@ fun bubbleShapeFor(style: BubbleStyle, isMe: Boolean): Shape = when (style) {
         bottomEnd = if (isMe) 28.dp else 12.dp
     )
     BubbleStyle.STITCHED_RIBBON -> RoundedCornerShape(16.dp)
+}
+
+fun bubbleGradientFor(
+    palette: FunChatPalette,
+    isMe: Boolean,
+    isAi: Boolean,
+    alpha: Float = 1f
+): Brush {
+    val colors = when {
+        palette.id == FunThemeId.AMOLED_OBSIDIAN && isMe -> listOf(
+            Color(0xFF7C3AED).copy(alpha = alpha),
+            Color(0xFF4C1D95).copy(alpha = alpha)
+        )
+        palette.id == FunThemeId.AMOLED_OBSIDIAN && isAi -> listOf(
+            Color(0xFF0E3A30).copy(alpha = alpha),
+            Color(0xFF121220).copy(alpha = alpha)
+        )
+        palette.id == FunThemeId.AMOLED_OBSIDIAN -> listOf(
+            Color(0xFF1C1C22).copy(alpha = alpha),
+            Color(0xFF111115).copy(alpha = alpha)
+        )
+        isMe -> listOf(
+            lerp(palette.myBubble, Color.White, if (palette.id.isDark) 0.08f else 0.06f).copy(alpha = alpha),
+            lerp(palette.myBubble, Color.Black, if (palette.id.isDark) 0.14f else 0.08f).copy(alpha = alpha)
+        )
+        isAi -> listOf(
+            lerp(palette.aiBubble, palette.sparkColor, 0.12f).copy(alpha = alpha),
+            lerp(palette.aiBubble, Color.Black, if (palette.id.isDark) 0.16f else 0.03f).copy(alpha = alpha)
+        )
+        else -> listOf(
+            lerp(palette.friendBubble, Color.White, if (palette.id.isDark) 0.05f else 0.0f).copy(alpha = alpha),
+            lerp(palette.friendBubble, Color.Black, if (palette.id.isDark) 0.12f else 0.03f).copy(alpha = alpha)
+        )
+    }
+    return Brush.linearGradient(colors = colors)
+}
+
+fun bubbleBorderFor(
+    palette: FunChatPalette,
+    style: BubbleStyle,
+    isMe: Boolean,
+    isAi: Boolean
+): BorderStroke? = when (style) {
+    BubbleStyle.COMIC_POP -> BorderStroke(
+        2.dp,
+        if (palette.id.isDark) Color.White.copy(alpha = 0.85f) else Color(0xFF1F1624)
+    )
+    BubbleStyle.NEON_GLASS -> BorderStroke(
+        1.2.dp,
+        (if (isAi) palette.sparkColor else palette.accentGlow).copy(alpha = 0.65f)
+    )
+    BubbleStyle.FLORAL_CORNER -> BorderStroke(1.dp, palette.sparkColor.copy(alpha = 0.45f))
+    else -> when {
+        palette.id == FunThemeId.AMOLED_OBSIDIAN && isAi -> BorderStroke(1.dp, palette.sparkColor.copy(alpha = 0.55f))
+        palette.id == FunThemeId.AMOLED_OBSIDIAN && isMe -> BorderStroke(1.dp, palette.accentGlow.copy(alpha = 0.48f))
+        palette.id == FunThemeId.AMOLED_OBSIDIAN -> BorderStroke(0.8.dp, palette.accentGlow.copy(alpha = 0.18f))
+        isAi -> BorderStroke(1.dp, palette.sparkColor.copy(alpha = 0.5f))
+        !palette.id.isDark && !isMe -> BorderStroke(0.8.dp, palette.borderColor.copy(alpha = 0.5f))
+        else -> null
+    }
 }
 
 val avatarGradients: List<List<Color>> = listOf(

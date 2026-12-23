@@ -225,6 +225,7 @@ object FunPacks {
                 return "Bhookh ka button tumhara hamesha ON rehta hai — fridge ko bhi dar lagta hai! 🍕🍛"
         }
         return when (persona) {
+            AiPersona.ALL_TYPE -> coachPrompts.random()
             AiPersona.ROASTER -> roasts.random()
             AiPersona.SHAYAR -> when {
                 "chai" in lower -> shayari[0]

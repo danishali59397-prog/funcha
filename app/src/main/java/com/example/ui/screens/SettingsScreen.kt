@@ -312,16 +312,36 @@ fun SettingsScreen(
                 color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
                 modifier = Modifier.fillMaxWidth()
             ) {
+                val isGemini = settings.aiProvider == AiProvider.GEMINI
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = palette.sparkColor)
-                        Text("@AI powered by Groq", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+                        Text(
+                            "@AI powered by ${if (isGemini) "Gemini" else "Groq"}",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                        )
                     }
                     Text(
-                        "When you mention @AI, the last 10–15 messages of that chat are sent securely to Groq for sharp, context-aware replies.",
+                        "When you mention or reply to @AI, the last 10–15 messages are sent securely to ${if (isGemini) "Gemini" else "Groq"} for sharp, context-aware replies.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+
+                    Text("AI Provider", style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = !isGemini,
+                            onClick = { onSelectAiProvider(AiProvider.GROQ) },
+                            label = { Text("⚡ Groq (Default)") },
+                            modifier = Modifier.testTag("provider_chip_groq")
+                        )
+                        FilterChip(
+                            selected = isGemini,
+                            onClick = { onSelectAiProvider(AiProvider.GEMINI) },
+                            label = { Text("✨ Gemini") },
+                            modifier = Modifier.testTag("provider_chip_gemini")
+                        )
+                    }
 
                     Text("Default Vibe", style = MaterialTheme.typography.labelLarge)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -334,49 +354,97 @@ fun SettingsScreen(
                         }
                     }
 
-                    OutlinedTextField(
-                        value = groqKeyDraft,
-                        onValueChange = { groqKeyDraft = it },
-                        label = { Text("Groq API Key") },
-                        placeholder = { Text("gsk_...") },
-                        supportingText = if (settings.groqApiKey.isBlank()) {
-                            { Text("Required for @AI replies (api.groq.com)") }
-                        } else {
-                            { Text("Saved locally — using api.groq.com with Bearer token") }
-                        },
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Ascii,
-                            autoCorrectEnabled = false
-                        ),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("groq_api_key_input")
-                    )
-                    OutlinedTextField(
-                        value = groqModelDraft,
-                        onValueChange = { groqModelDraft = it },
-                        label = { Text("Groq Model ID") },
-                        placeholder = { Text("openai/gpt-oss-120b") },
-                        supportingText = { Text("Supports full IDs like openai/gpt-oss-120b or openai/gpt-oss-20b") },
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Ascii,
-                            autoCorrectEnabled = false
-                        ),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("groq_model_id_input")
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        OutlinedButton(
-                            onClick = { onSaveGroqKey(groqKeyDraft) },
-                            modifier = Modifier.weight(1f).testTag("save_groq_key_button")
-                        ) {
-                            Text("Save Key")
+                    if (!isGemini) {
+                        OutlinedTextField(
+                            value = groqKeyDraft,
+                            onValueChange = { groqKeyDraft = it },
+                            label = { Text("Groq API Key") },
+                            placeholder = { Text("gsk_...") },
+                            supportingText = if (settings.groqApiKey.isBlank()) {
+                                { Text("Required for @AI replies (api.groq.com)") }
+                            } else {
+                                { Text("Saved locally — using api.groq.com with Bearer token") }
+                            },
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Ascii,
+                                autoCorrectEnabled = false
+                            ),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("groq_api_key_input")
+                        )
+                        OutlinedTextField(
+                            value = groqModelDraft,
+                            onValueChange = { groqModelDraft = it },
+                            label = { Text("Groq Model ID") },
+                            placeholder = { Text("openai/gpt-oss-120b") },
+                            supportingText = { Text("Supports full IDs like openai/gpt-oss-120b or openai/gpt-oss-20b") },
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Ascii,
+                                autoCorrectEnabled = false
+                            ),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("groq_model_id_input")
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = { onSaveGroqKey(groqKeyDraft) },
+                                modifier = Modifier.weight(1f).testTag("save_groq_key_button")
+                            ) {
+                                Text("Save Key")
+                            }
+                            OutlinedButton(
+                                onClick = { onSaveGroqModelId(groqModelDraft) },
+                                modifier = Modifier.weight(1f).testTag("save_groq_model_button")
+                            ) {
+                                Text("Save Model")
+                            }
                         }
-                        OutlinedButton(
-                            onClick = { onSaveGroqModelId(groqModelDraft) },
-                            modifier = Modifier.weight(1f).testTag("save_groq_model_button")
-                        ) {
-                            Text("Save Model")
+                    } else {
+                        OutlinedTextField(
+                            value = apiKeyDraft,
+                            onValueChange = { apiKeyDraft = it },
+                            label = { Text("Gemini API Key") },
+                            placeholder = { Text("AIza...") },
+                            supportingText = if (settings.geminiApiKey.isBlank()) {
+                                { Text("Required when Gemini is selected") }
+                            } else {
+                                { Text("Saved locally — using generativelanguage.googleapis.com") }
+                            },
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Ascii,
+                                autoCorrectEnabled = false
+                            ),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("gemini_api_key_input")
+                        )
+                        OutlinedTextField(
+                            value = modelIdDraft,
+                            onValueChange = { modelIdDraft = it },
+                            label = { Text("Gemini Model ID") },
+                            placeholder = { Text("gemini-3.5-flash-lite") },
+                            supportingText = { Text("e.g. gemini-3.5-flash-lite or gemini-2.5-flash") },
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Ascii,
+                                autoCorrectEnabled = false
+                            ),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("gemini_model_id_input")
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = { onSaveGeminiKey(apiKeyDraft) },
+                                modifier = Modifier.weight(1f).testTag("save_gemini_key_button")
+                            ) {
+                                Text("Save Key")
+                            }
+                            OutlinedButton(
+                                onClick = { onSaveGeminiModelId(modelIdDraft) },
+                                modifier = Modifier.weight(1f).testTag("save_gemini_model_button")
+                            ) {
+                                Text("Save Model")
+                            }
                         }
                     }
                 }

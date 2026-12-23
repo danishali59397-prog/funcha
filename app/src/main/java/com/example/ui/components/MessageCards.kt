@@ -11,8 +11,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -56,11 +57,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,8 +82,12 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -106,11 +112,15 @@ import com.example.model.VoicePreset
 import com.example.ui.canvas.AnimatedWaveform
 import com.example.ui.theme.LocalBubbleStyle
 import com.example.ui.theme.LocalFunPalette
+import com.example.ui.theme.bubbleBorderFor
+import com.example.ui.theme.bubbleGradientFor
 import com.example.ui.theme.bubbleShapeFor
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val quickReactions = listOf("❤️", "😂", "🔥", "😮", "😢", "👍")
@@ -167,14 +177,16 @@ fun ChatMessageRow(
     val isMe = message.sender == MessageSender.ME
     val isAi = message.sender == MessageSender.AI
     var showActionBar by remember { mutableStateOf(false) }
-    var swipeOffsetX by remember { mutableFloatStateOf(0f) }
 
-    val bgColor = when {
-        message.decryptError -> MaterialTheme.colorScheme.errorContainer
-        isMe -> palette.myBubble
-        isAi -> palette.aiBubble
-        else -> palette.friendBubble
-    }
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val currentOnReply by rememberUpdatedState(onReply)
+    val swipeOffsetX = remember(message.id) { Animatable(0f) }
+    val swipeThresholdPx = remember(density) { with(density) { 64.dp.toPx() } }
+    val swipeMaxPx = remember(density) { with(density) { 88.dp.toPx() } }
+    val swipeProgress = (swipeOffsetX.value / swipeThresholdPx).coerceIn(0f, 1f)
+
     val fgColor = when {
         message.decryptError -> MaterialTheme.colorScheme.onErrorContainer
         isMe -> palette.onMyBubble
@@ -184,13 +196,17 @@ fun ChatMessageRow(
     val shape = remember(bubbleStyle, isMe) { bubbleShapeFor(bubbleStyle, isMe) }
     val timeLabel = remember(message.timestamp) { formatClock(message.timestamp) }
 
-    val borderStroke = remember(bubbleStyle, isAi, palette.id, palette.accentGlow, palette.sparkColor) {
-        when (bubbleStyle) {
-            BubbleStyle.COMIC_POP -> BorderStroke(2.dp, if (palette.id.isDark) Color.White.copy(alpha = 0.85f) else Color(0xFF1F1624))
-            BubbleStyle.NEON_GLASS -> BorderStroke(1.2.dp, palette.accentGlow.copy(alpha = 0.65f))
-            BubbleStyle.FLORAL_CORNER -> BorderStroke(1.dp, palette.sparkColor.copy(alpha = 0.45f))
-            else -> if (isAi) BorderStroke(1.dp, palette.sparkColor.copy(alpha = 0.55f)) else null
+    val bubbleAlpha = if (bubbleStyle == BubbleStyle.NEON_GLASS) 0.80f else 1f
+    val errorColor = MaterialTheme.colorScheme.errorContainer
+    val bubbleBrush = remember(bubbleStyle, isMe, isAi, message.decryptError, palette, errorColor) {
+        if (message.decryptError) {
+            Brush.linearGradient(listOf(errorColor, errorColor))
+        } else {
+            bubbleGradientFor(palette, isMe = isMe, isAi = isAi, alpha = bubbleAlpha)
         }
+    }
+    val borderStroke = remember(bubbleStyle, isMe, isAi, palette) {
+        bubbleBorderFor(palette, bubbleStyle, isMe = isMe, isAi = isAi)
     }
 
     // SLAM spring entrance animation
@@ -230,7 +246,7 @@ fun ChatMessageRow(
                         color = palette.sparkColor.copy(alpha = 0.2f)
                     ) {
                         Text(
-                            text = if (message.sentToLiveAi) "Groq AI" else "@AI",
+                            text = if (message.sentToLiveAi) "Live AI" else "@AI",
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.sparkColor,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -242,20 +258,118 @@ fun ChatMessageRow(
 
         Box(
             modifier = Modifier
-                .graphicsLayer { translationX = swipeOffsetX }
-                .pointerInput(message.id) {
-                    detectHorizontalDragGestures(
-                        onDragEnd = {
-                            if (swipeOffsetX > 85f) onReply()
-                            swipeOffsetX = 0f
-                        },
-                        onDragCancel = { swipeOffsetX = 0f },
-                        onHorizontalDrag = { _, dragAmount ->
-                            swipeOffsetX = (swipeOffsetX + dragAmount).coerceIn(0f, 110f)
+                .fillMaxWidth()
+                .pointerInput(message.id, swipeThresholdPx, swipeMaxPx) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        var totalDx = 0f
+                        var totalDy = 0f
+                        var lockedHorizontal = false
+                        var triggeredHaptic = false
+                        val touchSlop = viewConfiguration.touchSlop
+
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+
+                            val delta = change.positionChange()
+                            if (!lockedHorizontal) {
+                                totalDx += delta.x
+                                totalDy += delta.y
+                                val absX = abs(totalDx)
+                                val absY = abs(totalDy)
+                                if (absX > touchSlop || absY > touchSlop) {
+                                    // Require intentional rightward drag (> 2x vertical movement)
+                                    if (totalDx > 0f && absX > absY * 2f) {
+                                        lockedHorizontal = true
+                                        change.consume()
+                                        val damped = if (totalDx <= swipeThresholdPx) {
+                                            totalDx
+                                        } else {
+                                            swipeThresholdPx + (totalDx - swipeThresholdPx) * 0.28f
+                                        }.coerceAtMost(swipeMaxPx)
+                                        scope.launch { swipeOffsetX.snapTo(damped) }
+                                        if (!triggeredHaptic && damped >= swipeThresholdPx) {
+                                            triggeredHaptic = true
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        }
+                                    } else {
+                                        // Yield immediately to vertical scrolling
+                                        break
+                                    }
+                                }
+                            } else {
+                                change.consume()
+                                totalDx = (totalDx + delta.x).coerceAtLeast(0f)
+                                val damped = if (totalDx <= swipeThresholdPx) {
+                                    totalDx
+                                } else {
+                                    swipeThresholdPx + (totalDx - swipeThresholdPx) * 0.28f
+                                }.coerceAtMost(swipeMaxPx)
+                                scope.launch { swipeOffsetX.snapTo(damped) }
+                                if (!triggeredHaptic && damped >= swipeThresholdPx) {
+                                    triggeredHaptic = true
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                }
+                            }
                         }
-                    )
-                }
+
+                        if (lockedHorizontal) {
+                            val shouldReply = triggeredHaptic || swipeOffsetX.value >= swipeThresholdPx
+                            scope.launch {
+                                swipeOffsetX.animateTo(
+                                    targetValue = 0f,
+                                    animationSpec = spring(
+                                        dampingRatio = 0.65f,
+                                        stiffness = Spring.StiffnessMediumLow
+                                    )
+                                )
+                            }
+                            if (shouldReply) currentOnReply()
+                        }
+                    }
+                },
+            contentAlignment = if (isMe) Alignment.CenterEnd else Alignment.CenterStart
         ) {
+            // Subtle reply indicator peeking out behind the bubble as swipe nears 64.dp
+            if (swipeOffsetX.value > 4f) {
+                Surface(
+                    shape = CircleShape,
+                    color = if (swipeProgress >= 1f) {
+                        palette.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.9f)
+                    },
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (swipeProgress >= 1f) palette.colorScheme.primary else palette.borderColor.copy(alpha = 0.6f)
+                    ),
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .padding(start = 6.dp)
+                        .size(34.dp)
+                        .graphicsLayer {
+                            alpha = (swipeProgress * 1.15f).coerceIn(0f, 1f)
+                            val s = 0.65f + 0.4f * swipeProgress
+                            scaleX = s
+                            scaleY = s
+                        }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Reply,
+                            contentDescription = "Swipe to reply",
+                            tint = if (swipeProgress >= 1f) palette.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier.graphicsLayer { translationX = swipeOffsetX.value }
+            ) {
             // Comic pop offset shadow
             if (bubbleStyle == BubbleStyle.COMIC_POP) {
                 Surface(
@@ -269,7 +383,7 @@ fun ChatMessageRow(
 
             Surface(
                 shape = shape,
-                color = if (bubbleStyle == BubbleStyle.NEON_GLASS) bgColor.copy(alpha = 0.78f) else bgColor,
+                color = Color.Transparent,
                 border = borderStroke,
                 tonalElevation = if (isMe) 2.dp else 1.dp,
                 modifier = Modifier
@@ -278,6 +392,8 @@ fun ChatMessageRow(
                         scaleX = slamScale.value
                         scaleY = slamScale.value
                     }
+                    .clip(shape)
+                    .background(brush = bubbleBrush, shape = shape)
                     .then(
                         if (bubbleStyle == BubbleStyle.STITCHED_RIBBON) {
                             Modifier.drawWithContent {
@@ -306,34 +422,63 @@ fun ChatMessageRow(
                     )
                     .testTag("message_bubble_${message.id}")
             ) {
-                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                    // Reply quote strip
+                Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp)) {
+                    // Sleek reply-quote preview bar with colored vertical accent strip
                     if (!message.replyPreview.isNullOrBlank()) {
+                        val accentBarColor = if (isMe) {
+                            palette.sparkColor
+                        } else if (isAi) {
+                            palette.sparkColor
+                        } else {
+                            palette.colorScheme.primary
+                        }
                         Surface(
                             shape = RoundedCornerShape(10.dp),
-                            color = Color.Black.copy(alpha = 0.14f),
+                            color = Color.Black.copy(alpha = if (palette.id.isDark) 0.28f else 0.08f),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(bottom = 6.dp)
+                                .padding(bottom = 7.dp)
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    Icons.AutoMirrored.Rounded.Reply,
-                                    contentDescription = null,
-                                    tint = fgColor.copy(alpha = 0.8f),
-                                    modifier = Modifier.size(14.dp)
+                                Box(
+                                    modifier = Modifier
+                                        .width(3.dp)
+                                        .height(24.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(accentBarColor)
                                 )
-                                Spacer(Modifier.width(5.dp))
-                                Text(
-                                    text = message.replyPreview,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = fgColor.copy(alpha = 0.85f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Spacer(Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.AutoMirrored.Rounded.Reply,
+                                            contentDescription = null,
+                                            tint = accentBarColor,
+                                            modifier = Modifier.size(11.dp)
+                                        )
+                                        Text(
+                                            text = "Reply",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            color = accentBarColor
+                                        )
+                                    }
+                                    Text(
+                                        text = message.replyPreview,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                        color = fgColor.copy(alpha = 0.86f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }
@@ -704,6 +849,7 @@ fun ChatMessageRow(
                         .align(if (isMe) Alignment.TopStart else Alignment.TopEnd)
                         .offset(x = if (isMe) (-5).dp else 5.dp, y = (-5).dp)
                 )
+            }
             }
         }
 
