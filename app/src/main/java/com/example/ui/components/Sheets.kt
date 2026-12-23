@@ -736,7 +736,7 @@ fun ConnectPhonesSheet(
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var dbUrl by remember { mutableStateOf(currentConfig.databaseUrl.ifBlank { AppConfig.DEFAULT_FIREBASE_RTDB_URL }) }
-    var displayName by remember { mutableStateOf(currentConfig.displayName.ifBlank { "You" }) }
+    var displayName by remember { mutableStateOf(currentConfig.displayName.trim().takeUnless { it.equals("You", ignoreCase = true) }.orEmpty()) }
     var roomId by remember { mutableStateOf(currentConfig.roomId.ifBlank { RoomCrypto.generateRoomId(12) }) }
     var passphrase by remember { mutableStateOf(currentConfig.passphrase) }
     var statusError by remember { mutableStateOf<String?>(null) }
@@ -822,7 +822,7 @@ fun ConnectPhonesSheet(
                                         databaseUrl = validUrl.getOrThrow(),
                                         roomId = roomId.trim(),
                                         passphrase = passphrase.trim(),
-                                        displayName = displayName.trim().ifBlank { "You" }
+                                        displayName = displayName.trim().takeUnless { it.equals("You", ignoreCase = true) }.orEmpty()
                                     )
                                 )
                                 onDismiss()

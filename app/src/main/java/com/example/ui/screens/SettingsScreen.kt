@@ -118,7 +118,7 @@ fun SettingsScreen(
     var groqKeyDraft by remember(settings.groqApiKey) { mutableStateOf(settings.groqApiKey) }
     var groqModelDraft by remember(settings.groqModelId) { mutableStateOf(settings.groqModelId) }
     var displayNameDraft by remember(settings.roomConfig.displayName) {
-        mutableStateOf(settings.roomConfig.displayName.ifBlank { "You" })
+        mutableStateOf(settings.roomConfig.displayName.trim().takeUnless { it.equals("You", ignoreCase = true) }.orEmpty())
     }
     var copiedFunChatId by remember { mutableStateOf(false) }
     var showPinDialog by remember { mutableStateOf(false) }
@@ -289,7 +289,7 @@ fun SettingsScreen(
                             value = displayNameDraft,
                             onValueChange = { displayNameDraft = it.take(28) },
                             label = { Text("Your Display Name") },
-                            placeholder = { Text("Name friends see") },
+                            placeholder = { Text("Your real name (e.g. Danish)") },
                             singleLine = true,
                             modifier = Modifier.weight(1f).testTag("settings_display_name_input")
                         )
@@ -322,7 +322,7 @@ fun SettingsScreen(
                         )
                     }
                     Text(
-                        "When you mention or reply to @AI, the last 10–12 messages are sent securely to ${if (isGemini) "Gemini" else "Groq"} for sharp, context-aware replies.",
+                        "When you mention or reply to @AI, the last 15–20 messages are sent securely to ${if (isGemini) "Gemini" else "Groq"} for sharp, context-aware replies.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

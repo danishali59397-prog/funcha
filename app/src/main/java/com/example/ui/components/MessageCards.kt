@@ -82,6 +82,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -89,6 +90,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -135,6 +139,9 @@ fun ChatMessageRow(
     playingVoiceProgress: Float = 0f,
     voiceSpeedMultiplier: Float = 1.0f,
     showSenderName: Boolean = false,
+    currentUserId: String = "",
+    myDisplayName: String = "",
+    friendDisplayName: String = "",
     isHighlighted: Boolean = false,
     onQuotedMessageTap: (String) -> Unit = {},
     onReact: (String) -> Unit,
@@ -177,8 +184,47 @@ fun ChatMessageRow(
 
     val palette = LocalFunPalette.current
     val bubbleStyle = LocalBubbleStyle.current
-    val isMe = message.sender == MessageSender.ME
-    val isAi = message.sender == MessageSender.AI
+    val isAi = message.sender == MessageSender.AI ||
+        message.kind == MessageKind.AI_REPLY ||
+        message.senderId == "funchat_ai"
+    val isMe = !isAi && if (currentUserId.isNotBlank() && message.senderId.isNotBlank()) {
+        message.senderId.equals(currentUserId, ignoreCase = true)
+    } else {
+        message.sender == MessageSender.ME
+    }
+    val rawSenderName = message.senderName.trim()
+    val isGenericName = rawSenderName.isBlank() ||
+        rawSenderName.equals("You", ignoreCase = true) ||
+        rawSenderName.equals("Encrypted Peer", ignoreCase = true)
+    val displaySenderName = when {
+        isAi -> "@AI"
+        isMe -> if (!isGenericName) rawSenderName else myDisplayName.ifBlank { "Member" }
+        else -> if (!isGenericName) rawSenderName else friendDisplayName.ifBlank { "Friend" }
+    }
+    val mentionHandles = remember(myDisplayName, friendDisplayName) {
+        buildList {
+            if (friendDisplayName.isNotBlank() &&
+                !friendDisplayName.equals("Friend", ignoreCase = true) &&
+                !friendDisplayName.equals("You", ignoreCase = true)
+            ) {
+                add(friendDisplayName.trim())
+            }
+            if (myDisplayName.isNotBlank() &&
+                !myDisplayName.equals("Member", ignoreCase = true) &&
+                !myDisplayName.equals("You", ignoreCase = true)
+            ) {
+                add(myDisplayName.trim())
+            }
+        }.distinctBy { it.lowercase() }
+    }
+    val isMentioningMe = remember(message.text, isMe, isAi, myDisplayName) {
+        !isMe && !isAi &&
+            myDisplayName.isNotBlank() &&
+            !myDisplayName.equals("You", ignoreCase = true) &&
+            !myDisplayName.equals("Member", ignoreCase = true) &&
+            !myDisplayName.startsWith("User ", ignoreCase = true) &&
+            containsHandleMention(message.text, myDisplayName.trim())
+    }
     var showActionBar by remember { mutableStateOf(false) }
 
     val density = LocalDensity.current
@@ -195,6 +241,8 @@ fun ChatMessageRow(
     } else {
         bubbleTextColorFor(palette, bubbleStyle, isMe = isMe, isAi = isAi)
     }
+    val mentionAiColor = if (fgColor.luminance() > 0.5f) Color(0xFFFFD166) else Color(0xFF7C3AED)
+    val mentionFriendColor = if (fgColor.luminance() > 0.5f) Color(0xFF7DD3FC) else Color(0xFF0284C7)
     val shape = remember(bubbleStyle, isMe) { bubbleShapeFor(bubbleStyle, isMe) }
     val timeLabel = remember(message.timestamp) { formatClock(message.timestamp) }
 
@@ -260,7 +308,7 @@ fun ChatMessageRow(
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                 ) {
                     Text(
-                        text = if (isMe && showSenderName) "You" else message.senderName,
+                        text = displaySenderName,
                         style = MaterialTheme.typography.labelMedium.copy(
                             fontWeight = if (showSenderName && !isMe) FontWeight.Bold else FontWeight.SemiBold
                         ),
@@ -274,6 +322,19 @@ fun ChatMessageRow(
                             Text(
                                 text = if (message.sentToLiveAi) "Live AI" else "@AI",
                                 style = MaterialTheme.typography.labelSmall,
+                                color = palette.sparkColor,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                            )
+                        }
+                    } else if (isMentioningMe) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = palette.sparkColor.copy(alpha = 0.24f),
+                            modifier = Modifier.testTag("mentioned_you_chip_${message.id}")
+                        ) {
+                            Text(
+                                text = "@ Mentioned you",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                 color = palette.sparkColor,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
                             )
@@ -408,13 +469,16 @@ fun ChatMessageRow(
                 ) {}
             }
 
-            val effectiveBorder = if (highlightGlow.value > 0.02f) {
-                BorderStroke(
+            val effectiveBorder = when {
+                highlightGlow.value > 0.02f -> BorderStroke(
                     width = (1.5f + highlightGlow.value * 1.6f).dp,
                     color = palette.sparkColor.copy(alpha = (0.35f + highlightGlow.value * 0.65f).coerceIn(0f, 1f))
                 )
-            } else {
-                borderStroke
+                isMentioningMe -> BorderStroke(
+                    width = 1.5.dp,
+                    color = palette.sparkColor.copy(alpha = 0.85f)
+                )
+                else -> borderStroke
             }
             Surface(
                 shape = shape,
@@ -523,8 +587,16 @@ fun ChatMessageRow(
                                             color = accentBarColor
                                         )
                                     }
+                                    val styledPreview = remember(message.replyPreview, mentionHandles, mentionAiColor, mentionFriendColor) {
+                                        buildMentionHighlightedText(
+                                            text = message.replyPreview,
+                                            friendHandles = mentionHandles,
+                                            aiColor = mentionAiColor,
+                                            friendColor = mentionFriendColor
+                                        )
+                                    }
                                     Text(
-                                        text = message.replyPreview,
+                                        text = styledPreview,
                                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                                         color = fgColor.copy(alpha = 0.86f),
                                         maxLines = 1,
@@ -800,7 +872,8 @@ fun ChatMessageRow(
                             ) {
                                 Text("👋", fontSize = 24.sp)
                                 Text(
-                                    text = message.text.ifBlank { "${message.senderName} nudged you!" },
+                                    text = message.text.takeUnless { it.isBlank() || it.startsWith("You nudged", ignoreCase = true) }
+                                        ?: "$displaySenderName nudged you!",
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                     color = fgColor
                                 )
@@ -812,6 +885,9 @@ fun ChatMessageRow(
                                 message = message,
                                 fgColor = fgColor,
                                 accentColor = palette.sparkColor,
+                                mentionHandles = mentionHandles,
+                                mentionAiColor = mentionAiColor,
+                                mentionFriendColor = mentionFriendColor,
                                 onScratchRevealed = onScratchRevealed,
                                 onSpoilerRevealed = onSpoilerRevealed,
                                 onViewOnceOpened = onViewOnceOpened,
@@ -1028,20 +1104,78 @@ private fun SystemBannerChip(text: String, modifier: Modifier = Modifier) {
     }
 }
 
+private fun containsHandleMention(text: String, handle: String): Boolean {
+    if (text.isBlank() || handle.isBlank()) return false
+    val escaped = Regex.escape(handle.trim())
+    val regex = Regex("(?i)(?:^|(?<![\\w.]))@$escaped(?=\\s|$|[^\\w])")
+    return regex.containsMatchIn(text)
+}
+
+internal fun buildMentionHighlightedText(
+    text: String,
+    friendHandles: List<String>,
+    aiColor: Color,
+    friendColor: Color
+): AnnotatedString {
+    if (!text.contains('@')) return AnnotatedString(text)
+    return buildAnnotatedString {
+        append(text)
+        val aiRegex = Regex("(?i)(?:^|(?<![\\w.]))@ai(?=\\s|$|[^\\w])")
+        aiRegex.findAll(text).forEach { match ->
+            addStyle(
+                style = SpanStyle(
+                    color = aiColor,
+                    fontWeight = FontWeight.ExtraBold
+                ),
+                start = match.range.first,
+                end = match.range.last + 1
+            )
+        }
+        friendHandles.forEach { raw ->
+            val handle = raw.trim()
+            if (handle.isNotEmpty() && !handle.equals("AI", ignoreCase = true)) {
+                val escaped = Regex.escape(handle)
+                val friendRegex = Regex("(?i)(?:^|(?<![\\w.]))@$escaped(?=\\s|$|[^\\w])")
+                friendRegex.findAll(text).forEach { match ->
+                    addStyle(
+                        style = SpanStyle(
+                            color = friendColor,
+                            fontWeight = FontWeight.ExtraBold
+                        ),
+                        start = match.range.first,
+                        end = match.range.last + 1
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun StyledTextMessageBody(
     message: ChatMessage,
     fgColor: Color,
     accentColor: Color,
+    mentionHandles: List<String>,
+    mentionAiColor: Color,
+    mentionFriendColor: Color,
     onScratchRevealed: () -> Unit,
     onSpoilerRevealed: () -> Unit,
     onViewOnceOpened: () -> Unit,
     onViewOnceBurned: () -> Unit
 ) {
+    val styledText = remember(message.text, mentionHandles, mentionAiColor, mentionFriendColor) {
+        buildMentionHighlightedText(
+            text = message.text,
+            friendHandles = mentionHandles,
+            aiColor = mentionAiColor,
+            friendColor = mentionFriendColor
+        )
+    }
     when (message.effect) {
         MessageEffect.SLAM -> {
             Text(
-                text = message.text,
+                text = styledText,
                 style = MaterialTheme.typography.headlineSmall.copy(
                     fontWeight = FontWeight.ExtraBold,
                     lineHeight = 28.sp
@@ -1051,7 +1185,7 @@ private fun StyledTextMessageBody(
         }
         MessageEffect.WHISPER -> {
             Text(
-                text = message.text,
+                text = styledText,
                 style = MaterialTheme.typography.bodySmall.copy(
                     fontStyle = FontStyle.Italic,
                     letterSpacing = 0.4.sp
@@ -1068,7 +1202,15 @@ private fun StyledTextMessageBody(
                     visibleCount++
                 }
             }
-            val shown = message.text.take(visibleCount) + if (visibleCount < message.text.length) "▌" else ""
+            val shownRaw = message.text.take(visibleCount) + if (visibleCount < message.text.length) "▌" else ""
+            val shown = remember(shownRaw, mentionHandles, mentionAiColor, mentionFriendColor) {
+                buildMentionHighlightedText(
+                    text = shownRaw,
+                    friendHandles = mentionHandles,
+                    aiColor = mentionAiColor,
+                    friendColor = mentionFriendColor
+                )
+            }
             Text(
                 text = shown,
                 style = MaterialTheme.typography.bodyLarge,
@@ -1112,7 +1254,7 @@ private fun StyledTextMessageBody(
         }
         MessageEffect.NORMAL -> {
             Text(
-                text = message.text,
+                text = styledText,
                 style = MaterialTheme.typography.bodyMedium.copy(
                     fontSize = 15.sp,
                     lineHeight = 20.sp

@@ -152,7 +152,9 @@ class FunChatStore(private val context: Context) {
                 databaseUrl = resolvedDbUrl,
                 roomId = prefs[Keys.ROOM_ID] ?: "",
                 passphrase = prefs[Keys.ROOM_PASS] ?: "",
-                displayName = prefs[Keys.DISPLAY_NAME] ?: "You"
+                displayName = prefs[Keys.DISPLAY_NAME]?.trim()
+                    ?.takeUnless { it.isBlank() || it.equals("You", ignoreCase = true) }
+                    ?: ""
             )
         )
         if (existingFunChatId == null || prefs[Keys.ROOM_DB_URL].isNullOrBlank()) {
@@ -439,6 +441,9 @@ class FunChatStore(private val context: Context) {
                     databaseUrl = sObj.optString("dbUrl", currentSettings.roomConfig.databaseUrl)
                         .ifBlank { AppConfig.DEFAULT_FIREBASE_RTDB_URL },
                     displayName = sObj.optString("displayName", currentSettings.roomConfig.displayName)
+                        .trim()
+                        .takeUnless { it.equals("You", ignoreCase = true) }
+                        ?: ""
                 )
             )
         } else currentSettings

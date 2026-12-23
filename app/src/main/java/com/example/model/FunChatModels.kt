@@ -339,6 +339,7 @@ data class ChatMessage(
     val id: String,
     val sender: MessageSender,
     val senderName: String,
+    val senderId: String = "",
     val text: String,
     val timestamp: Long = System.currentTimeMillis(),
     val kind: MessageKind = MessageKind.TEXT,
@@ -427,7 +428,7 @@ data class LiveRoomConfig(
     val databaseUrl: String = "",
     val roomId: String = "",
     val passphrase: String = "",
-    val displayName: String = "You",
+    val displayName: String = "",
     val friendId: String = ""
 )
 
@@ -546,6 +547,7 @@ object MessageJsonCodec {
         put("id", msg.id)
         put("sender", msg.sender.name)
         put("senderName", msg.senderName)
+        if (msg.senderId.isNotBlank()) put("senderId", msg.senderId)
         put("text", msg.text)
         put("timestamp", msg.timestamp)
         put("kind", msg.kind.name)
@@ -860,6 +862,7 @@ object MessageJsonCodec {
             id = obj.getString("id"),
             sender = runCatching { MessageSender.valueOf(obj.optString("sender", "ME")) }.getOrDefault(MessageSender.ME),
             senderName = obj.optString("senderName", "Friend"),
+            senderId = obj.optString("senderId", ""),
             text = if (voBurned) "🔥 Secret vanished" else obj.optString("text", ""),
             timestamp = obj.optLong("timestamp", System.currentTimeMillis()),
             kind = runCatching { MessageKind.valueOf(obj.optString("kind", "TEXT")) }.getOrDefault(MessageKind.TEXT),
@@ -956,7 +959,7 @@ object MessageJsonCodec {
                 databaseUrl = roomObj.optString("dbUrl", ""),
                 roomId = roomObj.optString("roomId", ""),
                 passphrase = roomObj.optString("pass", ""),
-                displayName = roomObj.optString("name", "You"),
+                displayName = roomObj.optString("name", "").let { if (it.equals("You", ignoreCase = true)) "" else it },
                 friendId = roomObj.optString("friendId", "")
             ) else LiveRoomConfig(),
             stats = if (statsObj != null) UserStats(

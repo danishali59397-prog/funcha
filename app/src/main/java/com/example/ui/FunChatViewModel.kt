@@ -371,7 +371,10 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
             return existing
         }
 
-        val myDisplayName = _uiState.value.settings.roomConfig.displayName.ifBlank { "Friend" }
+        val myDisplayName = sanitizeRealName(
+            _uiState.value.settings.roomConfig.displayName,
+            fallback = if (myId.isNotBlank()) "User ${myId.takeLast(4).uppercase()}" else "Member"
+        )
         val cfg = LiveRoomConfig(
             enabled = true,
             databaseUrl = effectiveUrl,
@@ -436,7 +439,7 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
 
         val roomId = RoomCrypto.generateRoomId(12)
         val passphrase = RoomCrypto.generateRoomId(12)
-        val displayName = _uiState.value.settings.roomConfig.displayName.ifBlank { "You" }
+        val displayName = sanitizeRealName(_uiState.value.settings.roomConfig.displayName, fallback = fallbackSelfName())
         val cfg = LiveRoomConfig(
             enabled = true,
             databaseUrl = validatedUrl,
@@ -478,7 +481,7 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
 
         val roomId = RoomCrypto.generateRoomId(12)
         val passphrase = RoomCrypto.generateRoomId(12)
-        val displayName = _uiState.value.settings.roomConfig.displayName.ifBlank { "You" }
+        val displayName = sanitizeRealName(_uiState.value.settings.roomConfig.displayName, fallback = fallbackSelfName())
         val cfg = LiveRoomConfig(
             enabled = true,
             databaseUrl = validatedUrl,
@@ -544,7 +547,7 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
             return false
         }
 
-        val displayName = _uiState.value.settings.roomConfig.displayName.ifBlank { "You" }
+        val displayName = sanitizeRealName(_uiState.value.settings.roomConfig.displayName, fallback = fallbackSelfName())
         val cfg = LiveRoomConfig(
             enabled = true,
             databaseUrl = validatedUrl,
@@ -792,19 +795,28 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         // Trigger Groq/Gemini @AI for: (a) Solo @AI chat, (b) explicit @AI mention (including quoting a friend!), or (c) reply/quote to an AI message
         if (shouldTriggerAi) {
             val cleanPrompt = stripAiMention(text)
-            val friendDisplayName = if (chat.type == ChatType.SOLO_AI) "Friend" else chat.name.ifBlank { "Friend" }
+            val myId = myRealId()
+            val myRealName = myDisplayNameFor(chat)
+            val friendDisplayName = if (chat.type == ChatType.SOLO_AI) "Friend" else sanitizeRealName(chat.name, fallback = "Friend")
             // Resolve quoted message directly from original message object by ID
             val originalQuoted = replyTarget?.id?.let { qId ->
                 _uiState.value.messagesByChat[chat.id]?.firstOrNull { it.id == qId }
             } ?: replyTarget
             val quotedText = originalQuoted?.text.orEmpty()
             val quotedId = originalQuoted?.id
-            val quotedIsAi = originalQuoted?.sender == MessageSender.AI
+            val quotedSenderId = originalQuoted?.senderId.orEmpty()
+            val quotedIsAi = originalQuoted?.let {
+                it.sender == MessageSender.AI || it.kind == MessageKind.AI_REPLY || it.senderId == "funchat_ai"
+            } ?: false
+            val quotedIsMe = originalQuoted != null && !quotedIsAi && (
+                (quotedSenderId.isNotBlank() && myId.isNotBlank() && quotedSenderId.equals(myId, ignoreCase = true)) ||
+                    (quotedSenderId.isBlank() && originalQuoted.sender == MessageSender.ME)
+                )
             val quotedSender = when {
                 originalQuoted == null -> ""
                 quotedIsAi -> "@AI"
-                originalQuoted.sender == MessageSender.ME -> "You"
-                else -> originalQuoted.senderName.ifBlank { friendDisplayName }
+                quotedIsMe -> sanitizeRealName(originalQuoted.senderName, fallback = myRealName)
+                else -> sanitizeRealName(originalQuoted.senderName, fallback = friendDisplayName)
             }
             // Snapshot prior 12-15 history BEFORE appending this user question so it isn't duplicated
             val priorHistory = buildAiContextMessages(
@@ -812,6 +824,7 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                 quotedMessageId = quotedId,
                 quotedMessageText = quotedText,
                 quotedSenderName = quotedSender,
+                quotedSenderId = quotedSenderId,
                 quotedIsAi = quotedIsAi
             )
             appendUserMessage(chat.id, text, effect, unlockAtMs)
@@ -822,8 +835,9 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                 quotedMessage = quotedText,
                 quotedMessageId = quotedId,
                 quotedSenderName = quotedSender,
+                quotedSenderId = quotedSenderId,
                 quotedIsAi = quotedIsAi,
-                userName = "You",
+                userName = myRealName,
                 friendName = friendDisplayName,
                 precomputedContext = priorHistory
             )
@@ -879,7 +893,8 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         val msg = ChatMessage(
             id = newId(),
             sender = MessageSender.ME,
-            senderName = chat.roomConfig.displayName.ifBlank { state.settings.roomConfig.displayName.ifBlank { "You" } },
+            senderName = myDisplayNameFor(chat),
+            senderId = myRealId(),
             text = text,
             effect = effect,
             unlockAtMs = unlockAtMs,
@@ -904,10 +919,13 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         quotedMessageId: String? = null,
         quotedMessageText: String = "",
         quotedSenderName: String = "",
+        quotedSenderId: String = "",
         quotedIsAi: Boolean = false
     ): List<AiWingmanClient.ContextMessage> {
         val chat = _uiState.value.chats.firstOrNull { it.id == chatId }
-        val fallbackFriend = if (chat == null || chat.type == ChatType.SOLO_AI) "Friend" else chat.name.ifBlank { "Friend" }
+        val myId = myRealId()
+        val myRealName = if (chat != null) myDisplayNameFor(chat) else fallbackSelfName()
+        val fallbackFriend = if (chat == null || chat.type == ChatType.SOLO_AI) "Friend" else sanitizeRealName(chat.name, fallback = "Friend")
         val recent = _uiState.value.messagesByChat[chatId].orEmpty()
             .filter {
                 it.sender != MessageSender.SYSTEM &&
@@ -919,30 +937,40 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                     !it.text.startsWith("Groq error (") &&
                     !it.text.startsWith("Gemini error (")
             }
-        val tail = recent.takeLast(10)
+        val tail = recent.takeLast(20)
         val hasQuotedInTail = quotedMessageId != null && tail.any { it.id == quotedMessageId }
         val prepended = if (quotedMessageText.isNotBlank() && !hasQuotedInTail) {
             listOf(
                 AiWingmanClient.ContextMessage(
-                    senderName = quotedSenderName.ifBlank { if (quotedIsAi) "@AI" else fallbackFriend },
+                    senderName = when {
+                        quotedIsAi || quotedSenderId == "funchat_ai" -> "@AI"
+                        else -> sanitizeRealName(quotedSenderName, fallback = fallbackFriend)
+                    },
                     text = quotedMessageText,
-                    isAi = quotedIsAi
+                    isAi = quotedIsAi || quotedSenderId == "funchat_ai",
+                    senderId = quotedSenderId
                 )
             )
         } else {
             emptyList()
         }
         return prepended + tail.map {
-            val isAiMsg = it.sender == MessageSender.AI
+            val isAiMsg = it.sender == MessageSender.AI || it.kind == MessageKind.AI_REPLY || it.senderId == "funchat_ai"
+            val isMine = !isAiMsg && if (it.senderId.isNotBlank() && myId.isNotBlank()) {
+                it.senderId.equals(myId, ignoreCase = true)
+            } else {
+                it.sender == MessageSender.ME
+            }
             val label = when {
                 isAiMsg -> "@AI"
-                it.sender == MessageSender.ME -> "You"
-                else -> it.senderName.ifBlank { fallbackFriend }
+                isMine -> sanitizeRealName(it.senderName, fallback = myRealName)
+                else -> sanitizeRealName(it.senderName, fallback = fallbackFriend)
             }
             AiWingmanClient.ContextMessage(
                 senderName = label,
                 text = it.text,
-                isAi = isAiMsg
+                isAi = isAiMsg,
+                senderId = it.senderId
             )
         }
     }
@@ -958,17 +986,28 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         quotedMessage: String = "",
         quotedMessageId: String? = null,
         quotedSenderName: String = "",
+        quotedSenderId: String = "",
         quotedIsAi: Boolean = false,
-        userName: String = "You",
+        userName: String = "",
         friendName: String = "Friend",
         precomputedContext: List<AiWingmanClient.ContextMessage>? = null
     ) {
         val settings = _uiState.value.settings
         val chat = _uiState.value.chats.firstOrNull { it.id == chatId }
-        val resolvedFriend = friendName.ifBlank {
-            if (chat == null || chat.type == ChatType.SOLO_AI) "Friend" else chat.name.ifBlank { "Friend" }
-        }
-        val ctxMessages = precomputedContext ?: buildAiContextMessages(chatId, quotedMessageId, quotedMessage, quotedSenderName, quotedIsAi)
+        val myId = myRealId()
+        val resolvedUser = sanitizeRealName(userName, fallback = if (chat != null) myDisplayNameFor(chat) else fallbackSelfName())
+        val resolvedFriend = sanitizeRealName(
+            friendName,
+            fallback = if (chat == null || chat.type == ChatType.SOLO_AI) "Friend" else sanitizeRealName(chat.name, fallback = "Friend")
+        )
+        val ctxMessages = precomputedContext ?: buildAiContextMessages(
+            chatId = chatId,
+            quotedMessageId = quotedMessageId,
+            quotedMessageText = quotedMessage,
+            quotedSenderName = quotedSenderName,
+            quotedSenderId = quotedSenderId,
+            quotedIsAi = quotedIsAi
+        )
         _uiState.update { it.copy(typingChatIds = it.typingChatIds + chatId) }
         viewModelScope.launch(safeHandler) {
             val result = AiWingmanClient.generateReply(
@@ -979,18 +1018,20 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                 provider = settings.aiProvider,
                 quotedContext = quotedMessage,
                 quotedSenderName = quotedSenderName,
+                quotedSenderId = quotedSenderId,
                 quotedIsAi = quotedIsAi,
-                userName = userName.ifBlank { "You" },
-                friendName = resolvedFriend
+                userName = resolvedUser,
+                friendName = resolvedFriend,
+                currentUserId = myId
             )
-            val isLiveSharedRoom = chat?.isLiveRoom == true
-            val aiLabel = if (isLiveSharedRoom) "AI" else "@AI"
+            val isError = result.isError
             val aiMsg = ChatMessage(
                 id = newId(),
-                sender = if (result.isError) MessageSender.SYSTEM else MessageSender.AI,
-                senderName = aiLabel,
+                sender = if (isError) MessageSender.SYSTEM else MessageSender.AI,
+                senderName = "@AI",
+                senderId = if (isError) "" else "funchat_ai",
                 text = result.text,
-                kind = if (result.isError) MessageKind.TEXT else MessageKind.AI_REPLY,
+                kind = if (isError) MessageKind.TEXT else MessageKind.AI_REPLY,
                 aiPersona = null,
                 sentToLiveAi = result.sentToLiveApi
             )
@@ -1889,7 +1930,7 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setMyDisplayName(name: String) {
-        val clean = name.trim().take(28).ifBlank { "You" }
+        val clean = name.trim().take(28).let { if (it.equals("You", ignoreCase = true)) "" else it }
         updateSettings { it.copy(roomConfig = it.roomConfig.copy(displayName = clean)) }
         _uiState.update { state ->
             state.copy(
@@ -1899,7 +1940,8 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
         persistAll()
-        showBanner("Display name saved as $clean")
+        val shown = clean.ifBlank { fallbackSelfName() }
+        showBanner("Display name saved as $shown")
     }
 
     fun setAutoClear(option: AutoClearOption) {
@@ -1975,7 +2017,7 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                         val inbox = inboxRes.getOrThrow()
                         inboxEtag = inbox.etag
                         if (!inbox.notModified && inbox.pings.isNotEmpty()) {
-                            val myName = _uiState.value.settings.roomConfig.displayName.ifBlank { "You" }
+                            val myName = sanitizeRealName(_uiState.value.settings.roomConfig.displayName, fallback = fallbackSelfName())
                             var discoveredAny = false
                             for (ping in inbox.pings) {
                                 val alreadyExists = _uiState.value.chats.any { it.roomConfig.roomId == ping.roomId }
@@ -2031,7 +2073,9 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                         myDeviceTag = deviceTag,
                         lastEtag = prevEtag,
                         myFunChatIdTag = myId,
-                        cachedFingerprints = prevFingerprints
+                        cachedFingerprints = prevFingerprints,
+                        myRealName = myDisplayNameFor(chat),
+                        friendFallbackName = sanitizeRealName(chat.name, fallback = "Friend")
                     )
                     if (result.isSuccess) {
                         val pulled = result.getOrThrow()
@@ -2065,10 +2109,11 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                         if (newestNudge != null) {
                             seenNudgeIds.add(newestNudge.id)
                             FunChatStore.markNudgeTriggered(getApplication(), newestNudge.id)
+                            val nudgerName = sanitizeRealName(newestNudge.senderName, fallback = sanitizeRealName(chat.name, fallback = "Friend"))
                             _uiState.update {
                                 it.copy(
                                     pendingNudgeEventId = newestNudge.id,
-                                    nudgeBannerText = "${newestNudge.senderName} nudged you! 👋"
+                                    nudgeBannerText = "$nudgerName nudged you! 👋"
                                 )
                             }
                         }
@@ -2244,7 +2289,24 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         // Push BOTH user messages AND locally-triggered @AI replies to shared Live Rooms
         val shouldPush = chat?.isLiveRoom == true && (msg.sender == MessageSender.ME || msg.sender == MessageSender.AI)
         val initialStatus = if (shouldPush) DeliveryStatus.SENDING else DeliveryStatus.SENT
-        val stampedMsg = msg.copy(deliveryStatus = initialStatus)
+        val stampedMsg = when {
+            msg.sender == MessageSender.AI || msg.kind == MessageKind.AI_REPLY || msg.senderId == "funchat_ai" ->
+                msg.copy(
+                    senderId = "funchat_ai",
+                    senderName = "@AI",
+                    deliveryStatus = initialStatus
+                )
+            msg.sender == MessageSender.ME -> {
+                val safeName = if (chat != null) sanitizeRealName(msg.senderName, fallback = myDisplayNameFor(chat))
+                else sanitizeRealName(msg.senderName, fallback = fallbackSelfName())
+                msg.copy(
+                    senderId = msg.senderId.ifBlank { myRealId() },
+                    senderName = safeName,
+                    deliveryStatus = initialStatus
+                )
+            }
+            else -> msg.copy(deliveryStatus = initialStatus)
+        }
         // Instant optimistic insert on caller frame (never waits for AES-GCM or network)
         _uiState.update { state ->
             val nextMsgs = (state.messagesByChat[chatId].orEmpty() + stampedMsg)
@@ -2306,7 +2368,13 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
             chat.roomConfig
         }
         val key = roomKeys[chatId] ?: deriveRoomKeyOrNull(effectiveCfg)?.also { roomKeys[chatId] = it } ?: return false
-        val pushRes = FirebaseRestSync.pushMessage(effectiveCfg, key, msg, senderTag = deviceTag)
+        val pushRes = FirebaseRestSync.pushMessage(
+            config = effectiveCfg,
+            key = key,
+            message = msg,
+            senderTag = deviceTag,
+            myFunChatId = myRealId()
+        )
         if (pushRes.isFailure) {
             showBanner("Message queued — check internet connection.")
             return false
@@ -2393,8 +2461,28 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun myRealId(): String =
+        _uiState.value.settings.myFunChatId.ifBlank { deviceTag }
+
+    private fun fallbackSelfName(): String {
+        val id = myRealId()
+        return if (id.isNotBlank()) "User ${id.takeLast(4).uppercase()}" else "Member"
+    }
+
+    private fun sanitizeRealName(raw: String?, fallback: String): String {
+        val trimmed = raw?.trim().orEmpty()
+        return if (trimmed.isBlank() || trimmed.equals("You", ignoreCase = true) || trimmed.equals("Encrypted Peer", ignoreCase = true)) {
+            fallback
+        } else {
+            trimmed
+        }
+    }
+
     private fun myDisplayNameFor(chat: ChatThread): String =
-        chat.roomConfig.displayName.ifBlank { _uiState.value.settings.roomConfig.displayName.ifBlank { "You" } }
+        sanitizeRealName(
+            chat.roomConfig.displayName,
+            fallback = sanitizeRealName(_uiState.value.settings.roomConfig.displayName, fallback = fallbackSelfName())
+        )
 
     private fun deriveRoomKeyOrNull(config: LiveRoomConfig): SecretKeySpec? {
         if (!config.enabled || config.roomId.isBlank()) return null

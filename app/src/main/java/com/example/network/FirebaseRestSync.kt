@@ -82,19 +82,31 @@ object FirebaseRestSync {
         config: LiveRoomConfig,
         key: SecretKeySpec,
         message: ChatMessage,
-        senderTag: String = ""
+        senderTag: String = "",
+        myFunChatId: String = ""
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val base = sanitizeAndValidateBaseUrl(config.databaseUrl).getOrThrow()
             require(isValidRoomId(config.roomId)) { "Invalid Room ID" }
-            val isAiMsg = message.sender == MessageSender.AI || message.kind == MessageKind.AI_REPLY
+            val isAiMsg = message.sender == MessageSender.AI ||
+                message.kind == MessageKind.AI_REPLY ||
+                message.senderId == "funchat_ai"
+            val effectiveSenderId = message.senderId.ifBlank { myFunChatId.ifBlank { senderTag } }
+            val fallbackName = config.displayName.trim()
+                .takeUnless { it.isBlank() || it.equals("You", ignoreCase = true) }
+                ?: if (effectiveSenderId.isNotBlank()) "User ${effectiveSenderId.takeLast(4).uppercase()}" else "Member"
+            val safeSenderName = message.senderName.trim()
+                .takeUnless { it.isBlank() || it.equals("You", ignoreCase = true) }
+                ?: fallbackName
             val jsonObj = MessageJsonCodec.encodeMessage(message).apply {
                 if (isAiMsg) {
                     put("senderId", "funchat_ai")
-                    put("senderName", "AI")
+                    put("senderName", "@AI")
                     put("isAi", true)
-                } else if (senderTag.isNotBlank()) {
-                    put("_peer", senderTag)
+                } else {
+                    if (effectiveSenderId.isNotBlank()) put("senderId", effectiveSenderId)
+                    put("senderName", safeSenderName)
+                    if (senderTag.isNotBlank()) put("_peer", senderTag)
                 }
             }
             val enc = RoomCrypto.encrypt(jsonObj.toString(), key)
@@ -294,14 +306,29 @@ object FirebaseRestSync {
         myDeviceTag: String,
         lastEtag: String? = null,
         myFunChatIdTag: String = "",
-        cachedFingerprints: Map<String, String> = emptyMap()
+        cachedFingerprints: Map<String, String> = emptyMap(),
+        myRealName: String = "",
+        friendFallbackName: String = "Friend"
     ): Result<PullResult> = withContext(Dispatchers.IO) {
         runCatching {
             val base = sanitizeAndValidateBaseUrl(config.databaseUrl.ifBlank { DEFAULT_DATABASE_URL }).getOrThrow()
             require(isValidRoomId(config.roomId)) { "Invalid Room ID" }
             val safeMyFunChatId = myFunChatIdTag.replace(Regex("[^A-Za-z0-9_-]"), "")
-            fun isSelfPeer(peer: String): Boolean =
-                peer == myDeviceTag || (safeMyFunChatId.isNotBlank() && peer.equals(safeMyFunChatId, ignoreCase = true))
+            val cleanMyName = myRealName.trim()
+                .takeUnless { it.isBlank() || it.equals("You", ignoreCase = true) }
+                ?: config.displayName.trim().takeUnless { it.isBlank() || it.equals("You", ignoreCase = true) }
+                ?: if (myFunChatIdTag.isNotBlank()) "User ${myFunChatIdTag.takeLast(4).uppercase()}" else "Member"
+            val cleanFriendName = friendFallbackName.trim()
+                .takeUnless { it.isBlank() || it.equals("You", ignoreCase = true) }
+                ?: "Friend"
+            fun isSelfPeer(peer: String): Boolean {
+                val p = peer.trim()
+                if (p.isBlank()) return false
+                val normP = p.replace(Regex("[^A-Za-z0-9_-]"), "")
+                return p == myDeviceTag ||
+                    (myFunChatIdTag.isNotBlank() && p.equals(myFunChatIdTag, ignoreCase = true)) ||
+                    (safeMyFunChatId.isNotBlank() && normP.equals(safeMyFunChatId, ignoreCase = true))
+            }
 
             val url = "$base/rooms/${config.roomId.trim()}.json"
             val reqBuilder = Request.Builder()
@@ -363,20 +390,38 @@ object FirebaseRestSync {
                                     decoded.copy(
                                         sender = MessageSender.AI,
                                         kind = MessageKind.AI_REPLY,
-                                        senderName = decoded.senderName.ifBlank { "AI" },
+                                        senderId = "funchat_ai",
+                                        senderName = "@AI",
                                         deliveryStatus = envStatus
                                     )
                                 } else {
-                                    val isFromOther = if (peerTag.isNotBlank()) {
-                                        !isSelfPeer(peerTag)
-                                    } else {
-                                        decoded.sender == MessageSender.ME && decoded.senderName != config.displayName
+                                    val isFromOther = when {
+                                        senderIdField.isNotBlank() -> !isSelfPeer(senderIdField)
+                                        peerTag.isNotBlank() -> !isSelfPeer(peerTag)
+                                        else -> decoded.sender == MessageSender.ME &&
+                                            !decoded.senderName.equals(cleanMyName, ignoreCase = true)
                                     }
-                                    if (decoded.sender == MessageSender.ME && isFromOther) {
-                                        decoded.copy(sender = MessageSender.FRIEND, deliveryStatus = envStatus)
-                                    } else {
-                                        decoded.copy(deliveryStatus = envStatus)
+                                    val effectiveSenderId = when {
+                                        senderIdField.isNotBlank() -> senderIdField
+                                        peerTag.isNotBlank() -> peerTag
+                                        !isFromOther -> myFunChatIdTag.ifBlank { myDeviceTag }
+                                        else -> config.friendId
                                     }
+                                    val rawName = decoded.senderName.trim()
+                                    val isGeneric = rawName.isBlank() ||
+                                        rawName.equals("You", ignoreCase = true) ||
+                                        rawName.equals("Encrypted Peer", ignoreCase = true)
+                                    val resolvedName = if (isFromOther) {
+                                        if (isGeneric || rawName.equals("Friend", ignoreCase = true)) cleanFriendName else rawName
+                                    } else {
+                                        if (isGeneric) cleanMyName else rawName
+                                    }
+                                    decoded.copy(
+                                        sender = if (isFromOther) MessageSender.FRIEND else MessageSender.ME,
+                                        senderId = effectiveSenderId,
+                                        senderName = resolvedName,
+                                        deliveryStatus = envStatus
+                                    )
                                 }
                                 messages.add(normalized)
                             }

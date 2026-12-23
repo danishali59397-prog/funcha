@@ -75,6 +75,7 @@ import androidx.compose.material.icons.rounded.Poll
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Style
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -116,9 +117,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.audio.VoiceChangerEngine
+import com.example.model.ChatMessage
 import com.example.model.ChatType
 import com.example.model.DoodleStroke
 import com.example.model.MessageEffect
+import com.example.model.MessageKind
 import com.example.model.MessageSender
 import com.example.model.VoicePreset
 import com.example.ui.FunChatUiState
@@ -142,13 +145,46 @@ import com.example.ui.components.SoundboardDrawerSheet
 import com.example.ui.components.StickerStudioSheet
 import com.example.ui.components.TruthDareDeckSheet
 import com.example.ui.components.VibeBombDrawerSheet
+import com.example.ui.components.buildMentionHighlightedText
 import com.example.ui.theme.LocalFunPalette
 import com.example.ui.theme.avatarGradients
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 
-private val smartMentionOptions = listOf("@AI")
+private data class ActiveMentionToken(
+    val startIndex: Int,
+    val endIndex: Int,
+    val query: String
+)
+
+private data class MentionSuggestion(
+    val handle: String,
+    val displayTitle: String,
+    val subtitle: String,
+    val isAi: Boolean,
+    val avatarEmoji: String
+)
+
+private fun findActiveMentionToken(value: TextFieldValue): ActiveMentionToken? {
+    val text = value.text
+    val cursor = value.selection.start.coerceIn(0, text.length)
+    var i = cursor - 1
+    while (i >= 0) {
+        val ch = text[i]
+        if (ch == '@') {
+            val validStart = (i == 0 || text[i - 1].isWhitespace())
+            if (validStart) {
+                val query = text.substring(i + 1, cursor)
+                return ActiveMentionToken(startIndex = i, endIndex = cursor, query = query)
+            }
+            return null
+        }
+        if (ch.isWhitespace()) return null
+        i--
+    }
+    return null
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -164,6 +200,30 @@ fun ChatScreen(
     val isSoloAi = chat.type == ChatType.SOLO_AI
     val isGroup = chat.type == ChatType.GROUP_ROOM
     val isEncrypted = chat.type == ChatType.PRIVATE_ROOM || chat.type == ChatType.GROUP_ROOM
+    val myUid = state.settings.myFunChatId
+    val myRealName = chat.roomConfig.displayName.trim()
+        .takeUnless { it.isBlank() || it.equals("You", ignoreCase = true) }
+        ?: state.settings.roomConfig.displayName.trim()
+            .takeUnless { it.isBlank() || it.equals("You", ignoreCase = true) }
+        ?: if (myUid.isNotBlank()) "User ${myUid.takeLast(4).uppercase()}" else "Member"
+    val friendRealName = if (isSoloAi) "Friend" else chat.name.trim()
+        .takeUnless { it.isBlank() || it.equals("You", ignoreCase = true) } ?: "Friend"
+    fun resolveDisplayName(m: ChatMessage): String {
+        val ai = m.sender == MessageSender.AI || m.kind == MessageKind.AI_REPLY || m.senderId == "funchat_ai"
+        if (ai) return "@AI"
+        val mine = if (myUid.isNotBlank() && m.senderId.isNotBlank()) {
+            m.senderId.equals(myUid, ignoreCase = true)
+        } else {
+            m.sender == MessageSender.ME
+        }
+        val stored = m.senderName.trim()
+        val isGeneric = stored.isBlank() || stored.equals("You", ignoreCase = true) || stored.equals("Encrypted Peer", ignoreCase = true)
+        return if (mine) {
+            if (!isGeneric) stored else myRealName
+        } else {
+            if (!isGeneric) stored else friendRealName
+        }
+    }
     val palette = LocalFunPalette.current
     val listState = rememberLazyListState()
     var inputValue by remember(chat.id) { mutableStateOf(TextFieldValue("")) }
@@ -227,9 +287,45 @@ fun ChatScreen(
         messages.lastOrNull { it.sender != MessageSender.SYSTEM }
     }
     val isFriendTyping = chat.id in state.friendTypingChatIds
-    val showMentionBar = remember(inputText) {
-        inputText.endsWith("@") || (inputText.startsWith("@") && !inputText.contains(" "))
+    val activeMentionToken = remember(inputValue) {
+        findActiveMentionToken(inputValue)
     }
+    val allMentionOptions = remember(isSoloAi, friendRealName, chat.avatarEmoji) {
+        buildList {
+            add(
+                MentionSuggestion(
+                    handle = "AI",
+                    displayTitle = "@AI",
+                    subtitle = "Ask FunChat AI",
+                    isAi = true,
+                    avatarEmoji = "✨"
+                )
+            )
+            if (!isSoloAi && friendRealName.isNotBlank() && !friendRealName.equals("Friend", ignoreCase = true)) {
+                add(
+                    MentionSuggestion(
+                        handle = friendRealName,
+                        displayTitle = "@$friendRealName",
+                        subtitle = "Tag friend",
+                        isAi = false,
+                        avatarEmoji = chat.avatarEmoji.ifBlank { friendRealName.first().uppercase() }
+                    )
+                )
+            }
+        }
+    }
+    val filteredMentionOptions = remember(activeMentionToken, allMentionOptions) {
+        val token = activeMentionToken ?: return@remember emptyList()
+        val q = token.query.trim().lowercase()
+        if (q.isEmpty()) {
+            allMentionOptions
+        } else {
+            allMentionOptions.filter {
+                it.handle.lowercase().startsWith(q) || it.handle.lowercase().contains(q)
+            }
+        }
+    }
+    val showMentionBar = filteredMentionOptions.isNotEmpty()
     val replySuggestions = state.replySuggestionsByChat[chat.id].orEmpty()
 
     val isAtBottom by remember {
@@ -529,7 +625,7 @@ fun ChatScreen(
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = "${pinned.senderName}: ${pinned.text}",
+                            text = "${resolveDisplayName(pinned)}: ${pinned.text}",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
                             maxLines = 1,
@@ -648,6 +744,9 @@ fun ChatScreen(
                         playingVoiceProgress = state.playingVoiceProgress,
                         voiceSpeedMultiplier = state.voiceSpeedMultiplier,
                         showSenderName = isGroup,
+                        currentUserId = myUid,
+                        myDisplayName = myRealName,
+                        friendDisplayName = friendRealName,
                         isHighlighted = msg.id == highlightedMessageId,
                         onQuotedMessageTap = { targetId -> scrollToAndHighlightMessage(targetId) },
                         onReact = { emoji -> viewModel.toggleReaction(msg.id, emoji) },
@@ -776,9 +875,22 @@ fun ChatScreen(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Replying to ${target.senderName}", style = MaterialTheme.typography.labelSmall, color = palette.colorScheme.primary)
+                            Text("Replying to ${resolveDisplayName(target)}", style = MaterialTheme.typography.labelSmall, color = palette.colorScheme.primary)
+                            val replyHandles = remember(myRealName, friendRealName) {
+                                listOf(friendRealName, myRealName).filter {
+                                    it.isNotBlank() && !it.equals("Friend", ignoreCase = true) && !it.equals("Member", ignoreCase = true)
+                                }
+                            }
+                            val replyPreviewStyled = remember(target.text, replyHandles, palette) {
+                                buildMentionHighlightedText(
+                                    text = target.text,
+                                    friendHandles = replyHandles,
+                                    aiColor = palette.sparkColor,
+                                    friendColor = palette.colorScheme.primary
+                                )
+                            }
                             Text(
-                                target.text,
+                                replyPreviewStyled,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
@@ -842,39 +954,95 @@ fun ChatScreen(
                     }
                 }
 
-                // Smart @ Mention Floating Bar (does not close keyboard)
-                AnimatedVisibility(visible = showMentionBar) {
-                    Row(
+                // Sleek floating @ Mention Autocomplete Popup (does not close keyboard)
+                AnimatedVisibility(visible = showMentionBar && !isRecording) {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        tonalElevation = 8.dp,
+                        shadowElevation = 6.dp,
+                        border = BorderStroke(1.dp, palette.borderColor.copy(alpha = 0.65f)),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .testTag("mention_autocomplete_popup")
                     ) {
-                        smartMentionOptions.forEach { tag ->
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = palette.sparkColor.copy(alpha = 0.2f),
-                                border = BorderStroke(1.dp, palette.sparkColor.copy(alpha = 0.6f)),
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .clickable {
-                                        val next = if (inputText.startsWith("@") && !inputText.contains(" ")) {
-                                            "$tag "
-                                        } else {
-                                            inputText.dropLast(1) + "$tag "
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            filteredMentionOptions.forEachIndexed { idx, option ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .minimumInteractiveComponentSize()
+                                        .clickable {
+                                            val token = activeMentionToken ?: return@clickable
+                                            val replacement = "@${option.handle} "
+                                            val before = inputValue.text.substring(0, token.startIndex)
+                                            val after = inputValue.text.substring(token.endIndex.coerceAtMost(inputValue.text.length))
+                                            val nextText = before + replacement + after
+                                            val nextCursor = before.length + replacement.length
+                                            inputValue = TextFieldValue(
+                                                text = nextText,
+                                                selection = TextRange(nextCursor)
+                                            )
+                                            viewModel.onComposerTextChanged(nextText)
                                         }
-                                        setComposerAtEnd(next)
+                                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                                        .testTag("mention_option_${option.handle.lowercase().replace(' ', '_')}")
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (option.isAi) {
+                                                    Brush.linearGradient(listOf(palette.sparkColor, palette.accentGlow))
+                                                } else {
+                                                    Brush.linearGradient(avatarGradients[chat.avatarColorIndex.mod(avatarGradients.size)])
+                                                }
+                                            )
+                                    ) {
+                                        if (option.isAi) {
+                                            Icon(
+                                                Icons.Rounded.AutoAwesome,
+                                                contentDescription = "FunChat AI",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        } else {
+                                            Text(
+                                                text = option.avatarEmoji,
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = Color.White
+                                            )
+                                        }
                                     }
-                            ) {
-                                Text(
-                                    text = tag,
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = option.displayTitle,
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                            color = if (option.isAi) palette.sparkColor else MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = option.subtitle,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                if (idx < filteredMentionOptions.lastIndex) {
+                                    HorizontalDivider(
+                                        color = palette.borderColor.copy(alpha = 0.28f),
+                                        modifier = Modifier.padding(horizontal = 14.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -882,7 +1050,14 @@ fun ChatScreen(
 
                 // One-tap "Suggest Reply" sparkle chip & 3 AI reply chips when latest message is from friend
                 AnimatedVisibility(
-                    visible = !isSoloAi && latestNonSystem?.sender == MessageSender.FRIEND && !showMentionBar && !isRecording
+                    visible = !isSoloAi && latestNonSystem != null &&
+                        latestNonSystem.sender != MessageSender.AI &&
+                        latestNonSystem.senderId != "funchat_ai" &&
+                        (if (myUid.isNotBlank() && latestNonSystem.senderId.isNotBlank()) {
+                            !latestNonSystem.senderId.equals(myUid, ignoreCase = true)
+                        } else {
+                            latestNonSystem.sender == MessageSender.FRIEND
+                        }) && !showMentionBar && !isRecording
                 ) {
                     Row(
                         modifier = Modifier

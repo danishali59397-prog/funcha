@@ -41,29 +41,55 @@ object AiWingmanClient {
         if (provider == AiProvider.GEMINI) MISSING_OR_FAILED_GEMINI_MESSAGE else MISSING_OR_FAILED_MESSAGE
 
     private fun buildMetaAiSystemPrompt(): String =
-        "You are @AI, a smart, sensible, and friendly assistant inside a chat between You and the user's friend. " +
-            "Read sender labels carefully so you never confuse the user with their friend. " +
-            "Reply naturally in 1–2 short sentences of crisp Roman Urdu, just like Instagram's Meta AI."
+        "You are @AI in a 2-person chat between two DIFFERENT humans. " +
+            "Before replying, silently think through 4 checks:\n" +
+            "1. Who is speaking to @AI RIGHT NOW (`NOW SPEAKING TO @AI`)?\n" +
+            "2. If replying to a quoted message, who actually wrote that quoted message?\n" +
+            "3. What is the real topic and emotional tone of the recent chat (joking, teasing, sarcasm, venting, or serious)?\n" +
+            "4. Who do Roman Urdu pronouns like 'ye', 'wo', 'iska', 'uska', 'sahi bol rahi/raha' refer to?\n" +
+            "Only after understanding all 4, give a sharp, natural, context-accurate reply in Roman Urdu (matching the user's language/script). " +
+            "Address the current speaker directly and refer to the other person by name or in third person; NEVER assume the new speaker holds the previous speaker's opinion. " +
+            "Think like Instagram's Meta AI—smart, observant, playful when joking, thoughtful and honest when serious. " +
+            "Keep replies concise (1–3 crisp sentences unless asked for detail), with zero weird filler or poetry."
 
-    private fun formatSpeakerLabel(msg: ContextMessage, fallbackFriend: String): String = when {
-        msg.isAi -> "@AI"
-        msg.senderName.equals("You", ignoreCase = true) -> "You"
-        else -> msg.senderName.trim().ifBlank { fallbackFriend }
+    private fun cleanPersonName(raw: String?, fallback: String): String {
+        val trimmed = raw?.trim().orEmpty()
+        return if (trimmed.isBlank() || trimmed.equals("You", ignoreCase = true) || trimmed.equals("Encrypted Peer", ignoreCase = true)) {
+            fallback
+        } else {
+            trimmed
+        }
+    }
+
+    private fun formatSpeakerLabel(
+        msg: ContextMessage,
+        currentUserId: String,
+        currentSpeakerName: String,
+        otherPersonName: String
+    ): String = when {
+        msg.isAi || msg.senderId == "funchat_ai" -> "@AI"
+        currentUserId.isNotBlank() && msg.senderId.isNotBlank() && msg.senderId.equals(currentUserId, ignoreCase = true) ->
+            cleanPersonName(msg.senderName, currentSpeakerName)
+        msg.senderName.equals("You", ignoreCase = true) -> currentSpeakerName
+        else -> cleanPersonName(msg.senderName, otherPersonName)
     }
 
     private fun formatHistoryTranscript(
         contextMessages: List<ContextMessage>,
         legacyContext: List<String>,
-        friendName: String
+        friendName: String,
+        currentUserId: String = "",
+        currentSpeakerName: String = "Member"
     ): String {
-        val cleanFriend = friendName.trim().ifBlank { "Friend" }
+        val cleanFriend = cleanPersonName(friendName, "Friend")
+        val cleanSpeaker = cleanPersonName(currentSpeakerName, "Member")
         return when {
-            contextMessages.isNotEmpty() -> contextMessages.takeLast(10).joinToString("\n") { msg ->
-                val label = formatSpeakerLabel(msg, cleanFriend)
+            contextMessages.isNotEmpty() -> contextMessages.takeLast(20).joinToString("\n") { msg ->
+                val label = formatSpeakerLabel(msg, currentUserId, cleanSpeaker, cleanFriend)
                 val body = msg.text.replace("\n", " ").trim().take(260)
                 "[$label]: $body"
             }
-            legacyContext.isNotEmpty() -> legacyContext.takeLast(10).joinToString("\n") { line ->
+            legacyContext.isNotEmpty() -> legacyContext.takeLast(20).joinToString("\n") { line ->
                 line.replace("\n", " ").trim().take(240)
             }
             else -> "(No earlier messages yet)"
@@ -80,7 +106,12 @@ object AiWingmanClient {
 
     data class AiResponse(val text: String, val sentToLiveApi: Boolean, val isError: Boolean = false)
 
-    data class ContextMessage(val senderName: String, val text: String, val isAi: Boolean)
+    data class ContextMessage(
+        val senderName: String,
+        val text: String,
+        val isAi: Boolean,
+        val senderId: String = ""
+    )
 
     fun sanitizeModelId(raw: String?): String {
         val clean = raw?.trim().orEmpty()
@@ -105,17 +136,22 @@ object AiWingmanClient {
         quotedContext: String = "",
         quotedSenderName: String = "",
         quotedIsAi: Boolean = false,
-        userName: String = "You",
-        friendName: String = "Friend"
+        userName: String = "Member",
+        friendName: String = "Friend",
+        currentUserId: String = "",
+        quotedSenderId: String = ""
     ): AiResponse = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         val cleanPrompt = prompt.trim().take(800)
         val cleanQuoted = quotedContext.trim().take(500)
-        val cleanFriend = friendName.trim().ifBlank { "Friend" }
-        val cleanSender = when {
-            quotedIsAi -> "@AI"
-            quotedSenderName.equals("You", ignoreCase = true) -> "You"
-            else -> quotedSenderName.trim().ifBlank { cleanFriend }
+        val cleanFriend = cleanPersonName(friendName, "Friend")
+        val cleanSpeaker = cleanPersonName(userName, "Member")
+        val cleanQuotedAuthor = when {
+            quotedIsAi || quotedSenderId == "funchat_ai" -> "@AI"
+            currentUserId.isNotBlank() && quotedSenderId.isNotBlank() && quotedSenderId.equals(currentUserId, ignoreCase = true) ->
+                cleanPersonName(quotedSenderName, cleanSpeaker)
+            quotedSenderName.equals("You", ignoreCase = true) -> cleanSpeaker
+            else -> cleanPersonName(quotedSenderName, cleanFriend)
         }
         val errorMsg = errorMessageFor(provider)
         if (cleanKey.isEmpty()) {
@@ -126,23 +162,31 @@ object AiWingmanClient {
             )
         }
         val userQuestion = cleanPrompt.ifEmpty { "Hey @AI, jump into the chat!" }
-        val transcript = formatHistoryTranscript(contextMessages, recentContext, cleanFriend)
-        val composedPrompt = if (cleanQuoted.isNotBlank()) {
-            """
-            Recent chat history:
-            $transcript
-
-            Quoted message by [$cleanSender]: "$cleanQuoted"
-            Question from [You] to @AI: "$userQuestion"
-            """.trimIndent()
+        val transcript = formatHistoryTranscript(
+            contextMessages = contextMessages,
+            legacyContext = recentContext,
+            friendName = cleanFriend,
+            currentUserId = currentUserId,
+            currentSpeakerName = cleanSpeaker
+        )
+        val quotedLine = if (cleanQuoted.isNotBlank()) {
+            "Replying to / quoted message (written by $cleanQuotedAuthor): \"$cleanQuoted\"\n"
         } else {
-            """
-            Recent chat history:
+            ""
+        }
+        val composedPrompt = """
+            === PARTICIPANTS ===
+            Current Speaker (sending this turn RIGHT NOW): $cleanSpeaker
+            Other Person in chat: $cleanFriend
+            Assistant: @AI
+
+            === RECENT CHAT ===
             $transcript
 
-            Question from [You] to @AI: "$userQuestion"
-            """.trimIndent()
-        }
+            === CURRENT TURN ===
+            ${quotedLine}NOW SPEAKING TO @AI: $cleanSpeaker (NOT $cleanFriend)
+            $cleanSpeaker says: "$userQuestion"
+        """.trimIndent()
         val sysPrompt = buildMetaAiSystemPrompt()
         val res = callProvider(
             provider = provider,
@@ -355,6 +399,13 @@ object AiWingmanClient {
         }
     }
 
+    private fun supportsThinkingConfig(modelId: String): Boolean {
+        val lower = modelId.lowercase()
+        val isRecentFamily = lower.contains("2.5") || lower.contains("3.")
+        val isReasoningTier = lower.contains("flash") || lower.contains("pro")
+        return isRecentFamily && isReasoningTier
+    }
+
     private fun callGemini(
         systemPrompt: String,
         contextMessages: List<ContextMessage>,
@@ -377,40 +428,63 @@ object AiWingmanClient {
                 put("parts", JSONArray().put(JSONObject().put("text", finalContent)))
             })
 
-            val bodyJson = JSONObject().apply {
-                put("system_instruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
-                put("contents", contents)
-                put("generationConfig", JSONObject().apply {
-                    put("maxOutputTokens", maxTokens)
-                })
-            }
             val url = "$GEMINI_ENDPOINT_BASE/$modelId:generateContent?key=$apiKey"
-            val request = Request.Builder()
-                .url(url)
-                .header("Content-Type", "application/json")
-                .post(bodyJson.toString().toRequestBody(jsonType))
-                .build()
-
-            client.newCall(request).execute().use { response ->
-                val raw = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    return ProviderResult(null, extractShortHttpError("Gemini", response.code, raw))
+            fun executeAttempt(includeThinking: Boolean): Triple<Boolean, Int, String> {
+                val bodyJson = JSONObject().apply {
+                    put("system_instruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
+                    put("contents", contents)
+                    put("generationConfig", JSONObject().apply {
+                        put("maxOutputTokens", if (includeThinking) maxTokens + 256 else maxTokens)
+                        if (includeThinking) {
+                            val thinkingObj = if (modelId.contains("2.5")) {
+                                JSONObject().put("thinkingBudget", 256)
+                            } else {
+                                JSONObject().put("thinkingLevel", "low")
+                            }
+                            put("thinkingConfig", thinkingObj)
+                        }
+                    })
                 }
-                val json = JSONObject(raw)
-                val parts = json.optJSONArray("candidates")
-                    ?.optJSONObject(0)
-                    ?.optJSONObject("content")
-                    ?.optJSONArray("parts")
-                    ?: return ProviderResult(null, "Gemini returned an empty response")
-                val combined = buildString {
-                    for (i in 0 until parts.length()) {
-                        val partText = parts.optJSONObject(i)?.optString("text", "").orEmpty()
-                        if (partText.isNotEmpty()) append(partText)
-                    }
+                val request = Request.Builder()
+                    .url(url)
+                    .header("Content-Type", "application/json")
+                    .post(bodyJson.toString().toRequestBody(jsonType))
+                    .build()
+                return client.newCall(request).execute().use { response ->
+                    Triple(response.isSuccessful, response.code, response.body?.string().orEmpty())
                 }
-                val clean = sanitizeAiOutput(combined)
-                if (clean.isNotBlank()) ProviderResult(clean) else ProviderResult(null, "Gemini returned an empty response")
             }
+
+            val tryThinking = supportsThinkingConfig(modelId)
+            var (ok, code, raw) = executeAttempt(includeThinking = tryThinking)
+            if (!ok && tryThinking && code == 400) {
+                val errLower = raw.lowercase()
+                if (errLower.contains("thinking") || errLower.contains("generationconfig") || errLower.contains("unknown name")) {
+                    val fallback = executeAttempt(includeThinking = false)
+                    ok = fallback.first
+                    code = fallback.second
+                    raw = fallback.third
+                }
+            }
+            if (!ok) {
+                return ProviderResult(null, extractShortHttpError("Gemini", code, raw))
+            }
+            val json = JSONObject(raw)
+            val parts = json.optJSONArray("candidates")
+                ?.optJSONObject(0)
+                ?.optJSONObject("content")
+                ?.optJSONArray("parts")
+                ?: return ProviderResult(null, "Gemini returned an empty response")
+            val combined = buildString {
+                for (i in 0 until parts.length()) {
+                    val part = parts.optJSONObject(i) ?: continue
+                    if (part.optBoolean("thought", false)) continue
+                    val partText = part.optString("text", "")
+                    if (partText.isNotEmpty()) append(partText)
+                }
+            }
+            val clean = sanitizeAiOutput(combined)
+            if (clean.isNotBlank()) ProviderResult(clean) else ProviderResult(null, "Gemini returned an empty response")
         } catch (e: Exception) {
             ProviderResult(null, "Gemini connection error: ${e.message?.take(80) ?: "unknown"}")
         }
@@ -458,6 +532,8 @@ object AiWingmanClient {
 
     private val THINK_BLOCK_REGEX = Regex("(?is)<think>.*?</think>")
     private val UNCLOSED_THINK_REGEX = Regex("(?is)<think>.*$")
+    private val REASONING_BLOCK_REGEX = Regex("(?is)<reasoning>.*?</reasoning>")
+    private val UNCLOSED_REASONING_REGEX = Regex("(?is)<reasoning>.*$")
     private val MARKDOWN_LINK_REGEX = Regex("\\[([^\\]]+)]\\(([^)]+)\\)")
     private val BOLD_ITALIC_REGEX = Regex("(\\*\\*|__)(.+?)\\1")
     private val ITALIC_STAR_REGEX = Regex("(?<!\\*)\\*([^\\s*][^*]*?)\\*(?!\\*)")
@@ -472,6 +548,8 @@ object AiWingmanClient {
         var text = raw
         text = THINK_BLOCK_REGEX.replace(text, "")
         text = UNCLOSED_THINK_REGEX.replace(text, "")
+        text = REASONING_BLOCK_REGEX.replace(text, "")
+        text = UNCLOSED_REASONING_REGEX.replace(text, "")
         text = CODE_FENCE_REGEX.replace(text, "")
         text = MARKDOWN_LINK_REGEX.replace(text, "$1")
         // Unwrap nested/repeated bold markers safely (e.g., **Title**)
