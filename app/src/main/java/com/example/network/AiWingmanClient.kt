@@ -35,15 +35,38 @@ object AiWingmanClient {
     fun errorMessageFor(provider: AiProvider): String =
         if (provider == AiProvider.GEMINI) MISSING_OR_FAILED_GEMINI_MESSAGE else MISSING_OR_FAILED_MESSAGE
 
-    private fun buildMetaAiSystemPrompt(userName: String, friendName: String): String {
-        val cleanUser = userName.trim().ifBlank { "You" }
+    private fun buildMetaAiSystemPrompt(friendName: String): String {
         val cleanFriend = friendName.trim().ifBlank { "Friend" }
-        return "You are @AI, a smart, friendly, and witty assistant sitting in a chat between $cleanUser and $cleanFriend, just like Instagram's Meta AI. " +
-            "Read the conversation history carefully so you always know who said what. " +
-            "When $cleanUser quotes $cleanFriend's message and asks you about it (e.g., 'ya ayse q bol rahi hai?', 'ye sahi bol raha hai?'), remember they are asking about $cleanFriend's message—NEVER confuse yourself with $cleanFriend. " +
-            "Respond warmly, playfully, and with common sense in natural Roman Urdu (matching the user's language). " +
-            "Keep replies short (1–2 natural sentences), friendly, and relevant to the actual conversation. " +
+        return "You are @AI, sitting as a third person in a chat between [You] and [$cleanFriend]. " +
+            "Read the sender labels carefully. " +
+            "When [You] ask about a quoted message from [$cleanFriend], you are commenting on what [$cleanFriend] said—NEVER accuse [You] of saying [$cleanFriend]'s message. " +
+            "Reply warmly, playfully, and smartly in 1–2 short sentences of natural Roman Urdu like Instagram's Meta AI. " +
             "Output ONLY your final plain-text reply: never include <think> tags, reasoning notes, meta-commentary, or markdown formatting like **bold**, headings, or backticks."
+    }
+
+    private fun formatSpeakerLabel(msg: ContextMessage, fallbackFriend: String): String = when {
+        msg.isAi -> "@AI"
+        msg.senderName.equals("You", ignoreCase = true) -> "You"
+        else -> msg.senderName.trim().ifBlank { fallbackFriend }
+    }
+
+    private fun formatHistoryTranscript(
+        contextMessages: List<ContextMessage>,
+        legacyContext: List<String>,
+        friendName: String
+    ): String {
+        val cleanFriend = friendName.trim().ifBlank { "Friend" }
+        return when {
+            contextMessages.isNotEmpty() -> contextMessages.takeLast(15).joinToString("\n") { msg ->
+                val label = formatSpeakerLabel(msg, cleanFriend)
+                val body = msg.text.replace("\n", " ").trim().take(260)
+                "[$label]: $body"
+            }
+            legacyContext.isNotEmpty() -> legacyContext.takeLast(15).joinToString("\n") { line ->
+                line.replace("\n", " ").trim().take(240)
+            }
+            else -> "(No earlier messages yet)"
+        }
     }
 
     private val client = OkHttpClient.Builder()
@@ -87,9 +110,12 @@ object AiWingmanClient {
         val cleanKey = apiKey.trim()
         val cleanPrompt = prompt.trim().take(800)
         val cleanQuoted = quotedContext.trim().take(500)
-        val cleanUser = userName.trim().ifBlank { "You" }
         val cleanFriend = friendName.trim().ifBlank { "Friend" }
-        val cleanSender = quotedSenderName.trim().ifBlank { if (quotedIsAi) "@AI" else cleanFriend }
+        val cleanSender = when {
+            quotedIsAi -> "@AI"
+            quotedSenderName.equals("You", ignoreCase = true) -> "You"
+            else -> quotedSenderName.trim().ifBlank { cleanFriend }
+        }
         val errorMsg = errorMessageFor(provider)
         if (cleanKey.isEmpty()) {
             return@withContext AiResponse(
@@ -99,20 +125,35 @@ object AiWingmanClient {
             )
         }
         val userQuestion = cleanPrompt.ifEmpty { "Hey @AI, jump into the chat!" }
-        val composedPrompt = when {
-            cleanQuoted.isNotBlank() && !quotedIsAi ->
-                "CONTEXT: $cleanUser is replying to a message written by $cleanSender (NOT by @AI). Quoted message: \"$cleanQuoted\". Now $cleanUser is asking YOU (@AI): \"$userQuestion\"."
-            cleanQuoted.isNotBlank() && quotedIsAi ->
-                "CONTEXT: $cleanUser is replying to a message written by @AI. Quoted message: \"$cleanQuoted\". Now $cleanUser is asking YOU (@AI): \"$userQuestion\"."
-            else ->
-                "$cleanUser: $userQuestion"
+        val transcript = formatHistoryTranscript(contextMessages, recentContext, cleanFriend)
+        val composedPrompt = if (cleanQuoted.isNotBlank()) {
+            """
+            Recent chat between You and $cleanFriend:
+            $transcript
+
+            ---
+            You are replying directly to this specific message written by $cleanSender:
+            "$cleanQuoted"
+
+            Now [You] ask @AI:
+            "$userQuestion"
+            """.trimIndent()
+        } else {
+            """
+            Recent chat between You and $cleanFriend:
+            $transcript
+
+            ---
+            Now [You] ask @AI:
+            "$userQuestion"
+            """.trimIndent()
         }
-        val sysPrompt = buildMetaAiSystemPrompt(cleanUser, cleanFriend)
+        val sysPrompt = buildMetaAiSystemPrompt(cleanFriend)
         val res = callProvider(
             provider = provider,
             systemPrompt = sysPrompt,
-            contextMessages = contextMessages,
-            legacyContext = recentContext,
+            contextMessages = emptyList(),
+            legacyContext = emptyList(),
             latestUserPrompt = composedPrompt,
             apiKey = cleanKey,
             modelId = modelId,
@@ -241,7 +282,7 @@ object AiWingmanClient {
     }
 
     private fun buildSystemPrompt(persona: AiPersona, modeHint: String): String =
-        buildMetaAiSystemPrompt(userName = "You", friendName = "Friend")
+        buildMetaAiSystemPrompt(friendName = "Friend")
 
     private fun buildConversationMessages(
         systemPrompt: String,
@@ -254,25 +295,15 @@ object AiWingmanClient {
             put("role", "system")
             put("content", systemPrompt)
         })
-        if (contextMessages.isNotEmpty()) {
-            contextMessages.takeLast(15).forEach { msg ->
-                val speaker = if (msg.isAi) "@AI" else msg.senderName.ifBlank { "Friend" }
-                arr.put(JSONObject().apply {
-                    put("role", if (msg.isAi) "assistant" else "user")
-                    put("content", "$speaker: ${msg.text.take(260)}")
-                })
-            }
-        } else if (legacyContext.isNotEmpty()) {
-            legacyContext.takeLast(15).forEach { line ->
-                arr.put(JSONObject().apply {
-                    put("role", "user")
-                    put("content", line.take(240))
-                })
-            }
+        val finalContent = if (contextMessages.isNotEmpty() || legacyContext.isNotEmpty()) {
+            val transcript = formatHistoryTranscript(contextMessages, legacyContext, "Friend")
+            "Recent chat history:\n$transcript\n\n---\n$latestUserPrompt"
+        } else {
+            latestUserPrompt
         }
         arr.put(JSONObject().apply {
             put("role", "user")
-            put("content", latestUserPrompt)
+            put("content", finalContent)
         })
         return arr
     }
@@ -340,27 +371,15 @@ object AiWingmanClient {
     ): ProviderResult {
         return try {
             val contents = JSONArray()
-            if (contextMessages.isNotEmpty()) {
-                contextMessages.takeLast(15).forEach { msg ->
-                    val role = if (msg.isAi) "model" else "user"
-                    val speaker = if (msg.isAi) "@AI" else msg.senderName.ifBlank { "Friend" }
-                    val line = "$speaker: ${msg.text.take(260)}"
-                    contents.put(JSONObject().apply {
-                        put("role", role)
-                        put("parts", JSONArray().put(JSONObject().put("text", line)))
-                    })
-                }
-            } else if (legacyContext.isNotEmpty()) {
-                legacyContext.takeLast(15).forEach { line ->
-                    contents.put(JSONObject().apply {
-                        put("role", "user")
-                        put("parts", JSONArray().put(JSONObject().put("text", line.take(240))))
-                    })
-                }
+            val finalContent = if (contextMessages.isNotEmpty() || legacyContext.isNotEmpty()) {
+                val transcript = formatHistoryTranscript(contextMessages, legacyContext, "Friend")
+                "Recent chat history:\n$transcript\n\n---\n$latestUserPrompt"
+            } else {
+                latestUserPrompt
             }
             contents.put(JSONObject().apply {
                 put("role", "user")
-                put("parts", JSONArray().put(JSONObject().put("text", latestUserPrompt)))
+                put("parts", JSONArray().put(JSONObject().put("text", finalContent)))
             })
 
             val bodyJson = JSONObject().apply {

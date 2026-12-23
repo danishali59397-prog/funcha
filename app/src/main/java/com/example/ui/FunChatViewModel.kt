@@ -792,17 +792,28 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         // Trigger Groq/Gemini @AI for: (a) Solo @AI chat, (b) explicit @AI mention (including quoting a friend!), or (c) reply/quote to an AI message
         if (shouldTriggerAi) {
             val cleanPrompt = stripAiMention(text)
-            val myUserName = myDisplayNameFor(chat).ifBlank { "You" }
             val friendDisplayName = if (chat.type == ChatType.SOLO_AI) "Friend" else chat.name.ifBlank { "Friend" }
-            val quotedText = replyTarget?.text.orEmpty()
-            val quotedId = replyTarget?.id
-            val quotedIsAi = replyTarget?.sender == MessageSender.AI
+            // Resolve quoted message directly from original message object by ID
+            val originalQuoted = replyTarget?.id?.let { qId ->
+                _uiState.value.messagesByChat[chat.id]?.firstOrNull { it.id == qId }
+            } ?: replyTarget
+            val quotedText = originalQuoted?.text.orEmpty()
+            val quotedId = originalQuoted?.id
+            val quotedIsAi = originalQuoted?.sender == MessageSender.AI
             val quotedSender = when {
-                replyTarget == null -> ""
+                originalQuoted == null -> ""
                 quotedIsAi -> "@AI"
-                replyTarget.sender == MessageSender.ME -> myUserName
-                else -> replyTarget.senderName.ifBlank { friendDisplayName }
+                originalQuoted.sender == MessageSender.ME -> "You"
+                else -> originalQuoted.senderName.ifBlank { friendDisplayName }
             }
+            // Snapshot prior 12-15 history BEFORE appending this user question so it isn't duplicated
+            val priorHistory = buildAiContextMessages(
+                chatId = chat.id,
+                quotedMessageId = quotedId,
+                quotedMessageText = quotedText,
+                quotedSenderName = quotedSender,
+                quotedIsAi = quotedIsAi
+            )
             appendUserMessage(chat.id, text, effect, unlockAtMs)
             _uiState.update { it.copy(selectedEffect = MessageEffect.NORMAL, replyTargetByChat = it.replyTargetByChat - chat.id) }
             summonAiInChat(
@@ -812,8 +823,9 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                 quotedMessageId = quotedId,
                 quotedSenderName = quotedSender,
                 quotedIsAi = quotedIsAi,
-                userName = myUserName,
-                friendName = friendDisplayName
+                userName = "You",
+                friendName = friendDisplayName,
+                precomputedContext = priorHistory
             )
             return
         }
@@ -896,7 +908,6 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
     ): List<AiWingmanClient.ContextMessage> {
         val chat = _uiState.value.chats.firstOrNull { it.id == chatId }
         val fallbackFriend = if (chat == null || chat.type == ChatType.SOLO_AI) "Friend" else chat.name.ifBlank { "Friend" }
-        val myName = chat?.let { myDisplayNameFor(it) }?.ifBlank { "You" } ?: "You"
         val recent = _uiState.value.messagesByChat[chatId].orEmpty()
             .filter {
                 it.sender != MessageSender.SYSTEM &&
@@ -925,7 +936,7 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
             val isAiMsg = it.sender == MessageSender.AI
             val label = when {
                 isAiMsg -> "@AI"
-                it.sender == MessageSender.ME -> myName
+                it.sender == MessageSender.ME -> "You"
                 else -> it.senderName.ifBlank { fallbackFriend }
             }
             AiWingmanClient.ContextMessage(
@@ -949,15 +960,15 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         quotedSenderName: String = "",
         quotedIsAi: Boolean = false,
         userName: String = "You",
-        friendName: String = "Friend"
+        friendName: String = "Friend",
+        precomputedContext: List<AiWingmanClient.ContextMessage>? = null
     ) {
         val settings = _uiState.value.settings
         val chat = _uiState.value.chats.firstOrNull { it.id == chatId }
-        val resolvedUser = userName.ifBlank { chat?.let { myDisplayNameFor(it) } ?: "You" }
         val resolvedFriend = friendName.ifBlank {
             if (chat == null || chat.type == ChatType.SOLO_AI) "Friend" else chat.name.ifBlank { "Friend" }
         }
-        val ctxMessages = buildAiContextMessages(chatId, quotedMessageId, quotedMessage, quotedSenderName, quotedIsAi)
+        val ctxMessages = precomputedContext ?: buildAiContextMessages(chatId, quotedMessageId, quotedMessage, quotedSenderName, quotedIsAi)
         _uiState.update { it.copy(typingChatIds = it.typingChatIds + chatId) }
         viewModelScope.launch(safeHandler) {
             val result = AiWingmanClient.generateReply(
@@ -969,7 +980,7 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                 quotedContext = quotedMessage,
                 quotedSenderName = quotedSenderName,
                 quotedIsAi = quotedIsAi,
-                userName = resolvedUser,
+                userName = userName.ifBlank { "You" },
                 friendName = resolvedFriend
             )
             val isLiveSharedRoom = chat?.isLiveRoom == true
