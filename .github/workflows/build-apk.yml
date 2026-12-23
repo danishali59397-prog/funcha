@@ -5,12 +5,17 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: true
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -24,16 +29,33 @@ jobs:
       - name: Restore persistent signing keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if [ -n "$KEYSTORE_BASE64" ]; then
             echo "Decoding keystore from GitHub secret KEYSTORE_BASE64..."
             printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > debug.keystore
-          elif [ -f debug.keystore.base64 ]; then
+          elif [ -s debug.keystore.base64 ]; then
             echo "Decoding committed persistent debug.keystore.base64..."
             tr -d '\r\n ' < debug.keystore.base64 | base64 --decode > debug.keystore
           else
-            echo "::error::No persistent keystore found (set KEYSTORE_BASE64 secret or commit debug.keystore.base64). Refusing to generate a random key."
-            exit 1
+            echo "No persistent keystore found. Generating one-time persistent signing keystore..."
+            mkdir -p app
+            rm -f app/funchat-debug.keystore
+            keytool -genkeypair -v -keystore app/funchat-debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+            base64 -w 0 app/funchat-debug.keystore > debug.keystore.base64
+            cp app/funchat-debug.keystore debug.keystore
+            rm -f app/funchat-debug.keystore
+
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -f debug.keystore.base64
+            if ! git diff --cached --quiet; then
+              git commit -m "chore: persist FunChat signing keystore [skip ci]"
+              git push origin "HEAD:${GITHUB_REF_NAME}"
+            fi
           fi
           echo "Signing certificate SHA-256:"
           keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA256:|SHA-256:" || true
