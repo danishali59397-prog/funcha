@@ -43,7 +43,24 @@ enum class MessageKind {
     NUDGE
 }
 
-enum class DeliveryStatus { SENDING, SENT, QUEUED }
+enum class DeliveryStatus(val wireValue: String, val rank: Int) {
+    QUEUED("queued", 0),
+    SENDING("sending", 1),
+    SENT("sent", 2),
+    DELIVERED("delivered", 3),
+    READ("read", 4);
+
+    companion object {
+        fun fromWire(raw: String?): DeliveryStatus? = when (raw?.trim()?.lowercase()) {
+            "sending" -> SENDING
+            "sent" -> SENT
+            "delivered" -> DELIVERED
+            "read" -> READ
+            "queued" -> QUEUED
+            else -> null
+        }
+    }
+}
 
 enum class VoicePreset(
     val label: String,
@@ -434,12 +451,12 @@ data class AppSettings(
     val wallpaperId: WallpaperId = WallpaperId.THEME_DEFAULT,
     val bubbleStyle: BubbleStyle = BubbleStyle.MODERN_PILL,
     val defaultPersona: AiPersona = AiPersona.ROASTER,
-    val aiProvider: AiProvider = AiProvider.GEMINI,
+    val aiProvider: AiProvider = AiProvider.GROQ,
     val offlineOnlyAi: Boolean = false,
     val geminiApiKey: String = "",
     val geminiModelId: String = "gemini-3.5-flash-lite",
     val groqApiKey: String = "",
-    val groqModelId: String = "llama-3.3-70b-versatile",
+    val groqModelId: String = "openai/gpt-oss-120b",
     val autoClear: AutoClearOption = AutoClearOption.OFF,
     val pinEnabled: Boolean = false,
     val pinHash: String = "",
@@ -671,9 +688,7 @@ object MessageJsonCodec {
         if (msg.viewOnceOpenedAt > 0L) put("voOpen", msg.viewOnceOpenedAt)
         if (msg.viewOnceBurned) put("voBurn", true)
         if (msg.unlockAtMs > 0L) put("unlockAt", msg.unlockAtMs)
-        if (msg.deliveryStatus != DeliveryStatus.SENT) {
-            put("status", msg.deliveryStatus.name)
-        }
+        put("status", msg.deliveryStatus.wireValue)
     }
 
     fun decodeMessage(obj: JSONObject): ChatMessage? = runCatching {
@@ -824,9 +839,7 @@ object MessageJsonCodec {
                 attempts = it.optInt("att", 0)
             )
         }
-        val status = runCatching {
-            DeliveryStatus.valueOf(obj.optString("status", DeliveryStatus.SENT.name))
-        }.getOrDefault(DeliveryStatus.SENT)
+        val status = DeliveryStatus.fromWire(obj.optString("status", "")) ?: DeliveryStatus.SENT
         val voBurned = obj.optBoolean("voBurn", false)
         ChatMessage(
             id = obj.getString("id"),

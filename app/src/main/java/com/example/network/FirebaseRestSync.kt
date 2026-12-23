@@ -2,6 +2,7 @@ package com.example.network
 
 import com.example.AppConfig
 import com.example.model.ChatMessage
+import com.example.model.DeliveryStatus
 import com.example.model.LiveRoomConfig
 import com.example.model.MessageJsonCodec
 import com.example.model.MessageKind
@@ -101,6 +102,7 @@ object FirebaseRestSync {
                 put("iv", enc.ivB64)
                 put("ct", enc.ctB64)
                 put("ts", message.timestamp)
+                put("status", DeliveryStatus.SENT.wireValue)
             }
             val url = "$base/rooms/${config.roomId.trim()}/messages/${message.id}.json"
             val req = Request.Builder()
@@ -109,6 +111,31 @@ object FirebaseRestSync {
                 .build()
             client.newCall(req).execute().use { res ->
                 if (!res.isSuccessful) error("Sync HTTP ${res.code}")
+            }
+        }
+    }
+
+    /** Patches only the plaintext status field (sent -> delivered -> read) on a message node. */
+    suspend fun updateMessageStatus(
+        config: LiveRoomConfig,
+        messageId: String,
+        status: DeliveryStatus
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = sanitizeAndValidateBaseUrl(config.databaseUrl.ifBlank { DEFAULT_DATABASE_URL }).getOrThrow()
+            require(isValidRoomId(config.roomId)) { "Invalid Room ID" }
+            val safeMsgId = messageId.trim()
+            require(safeMsgId.isNotEmpty() && !safeMsgId.contains("/")) { "Invalid Message ID" }
+            val patchBody = JSONObject().apply {
+                put("status", status.wireValue)
+            }
+            val url = "$base/rooms/${config.roomId.trim()}/messages/$safeMsgId.json"
+            val req = Request.Builder()
+                .url(url)
+                .patch(patchBody.toString().toRequestBody(jsonType))
+                .build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) error("Status HTTP ${res.code}")
             }
         }
     }
@@ -257,7 +284,8 @@ object FirebaseRestSync {
         val friendTyping: Boolean = false,
         val notModified: Boolean = false,
         val etag: String? = null,
-        val envelopeFingerprints: Map<String, String> = emptyMap()
+        val envelopeFingerprints: Map<String, String> = emptyMap(),
+        val statusUpdates: Map<String, DeliveryStatus> = emptyMap()
     )
 
     suspend fun pullRoom(
@@ -301,6 +329,7 @@ object FirebaseRestSync {
                 }
                 val root = JSONObject(raw)
                 val messages = mutableListOf<ChatMessage>()
+                val statusUpdates = LinkedHashMap<String, DeliveryStatus>()
                 val nextFingerprints = LinkedHashMap<String, String>(cachedFingerprints.size + 8)
                 var failures = 0
                 root.optJSONObject("messages")?.let { msgsObj ->
@@ -312,9 +341,13 @@ object FirebaseRestSync {
                         val ct = env.optString("ct", "")
                         val ts = env.optLong("ts", System.currentTimeMillis())
                         if (iv.isBlank() || ct.isBlank()) continue
+                        val envStatus = DeliveryStatus.fromWire(env.optString("status", ""))
+                            ?: DeliveryStatus.SENT
+                        statusUpdates[id] = envStatus
                         val fp = "$ts:${ct.hashCode()}:${ct.length}"
                         nextFingerprints[id] = fp
-                        // Skip AES-256-GCM re-decryption for already-cached unchanged message envelopes
+                        // Skip AES-256-GCM re-decryption for already-cached unchanged message envelopes;
+                        // statusUpdates above still carries any tick transition (sent -> delivered -> read)!
                         if (cachedFingerprints[id] == fp) continue
                         val dec = RoomCrypto.decrypt(iv, ct, key)
                         if (dec.isSuccess) {
@@ -330,7 +363,8 @@ object FirebaseRestSync {
                                     decoded.copy(
                                         sender = MessageSender.AI,
                                         kind = MessageKind.AI_REPLY,
-                                        senderName = decoded.senderName.ifBlank { "AI" }
+                                        senderName = decoded.senderName.ifBlank { "AI" },
+                                        deliveryStatus = envStatus
                                     )
                                 } else {
                                     val isFromOther = if (peerTag.isNotBlank()) {
@@ -339,9 +373,9 @@ object FirebaseRestSync {
                                         decoded.sender == MessageSender.ME && decoded.senderName != config.displayName
                                     }
                                     if (decoded.sender == MessageSender.ME && isFromOther) {
-                                        decoded.copy(sender = MessageSender.FRIEND)
+                                        decoded.copy(sender = MessageSender.FRIEND, deliveryStatus = envStatus)
                                     } else {
-                                        decoded
+                                        decoded.copy(deliveryStatus = envStatus)
                                     }
                                 }
                                 messages.add(normalized)
@@ -431,7 +465,8 @@ object FirebaseRestSync {
                     friendTyping = peerTyping,
                     notModified = false,
                     etag = nextEtag,
-                    envelopeFingerprints = nextFingerprints
+                    envelopeFingerprints = nextFingerprints,
+                    statusUpdates = statusUpdates
                 )
             }
         }

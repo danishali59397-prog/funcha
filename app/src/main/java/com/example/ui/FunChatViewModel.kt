@@ -134,7 +134,7 @@ data class FunChatUiState(
         get() {
             val chat = activeChat ?: return "Ready"
             return when (chat.type) {
-                ChatType.SOLO_AI -> if (settings.offlineOnlyAi || settings.activeAiApiKey.isBlank()) "Private Local • Offline" else "Private Local • ${settings.aiProvider.label}"
+                ChatType.SOLO_AI -> if (settings.groqApiKey.isBlank()) "Add Groq key in Settings" else "Private • Groq"
                 ChatType.DEMO_BOT -> "Demo Mode"
                 ChatType.PRIVATE_ROOM, ChatType.GROUP_ROOM -> {
                     syncStatusByChat[chat.id] ?: if (chat.roomConfig.enabled) {
@@ -225,9 +225,13 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                     deriveRoomKeyOrNull(chat.roomConfig)?.let { roomKeys[chat.id] = it }
                 }
             }
-            // Seed seen nudge/vibe IDs so opening app doesn't replay old animations
+            // Seed seen nudge/vibe IDs (including persisted SharedPreferences) so reopening chat never replays old shake/vibe
+            seenNudgeIds.addAll(FunChatStore.loadSeenNudgeIds(getApplication()))
             loaded.messagesByChat.values.flatten().forEach { msg ->
-                if (msg.kind == MessageKind.NUDGE) seenNudgeIds.add(msg.id)
+                if (msg.kind == MessageKind.NUDGE) {
+                    seenNudgeIds.add(msg.id)
+                    FunChatStore.markNudgeTriggered(getApplication(), msg.id)
+                }
                 if (msg.kind == MessageKind.VIBE_BOMB) seenVibeIds.add(msg.id)
             }
             _uiState.update {
@@ -248,6 +252,7 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         if (_uiState.value.isLoaded && syncJob?.isActive != true) {
             startMultiRoomSyncLoop()
         }
+        _uiState.value.activeChatId?.let { markIncomingMessagesRead(it) }
     }
 
     fun onAppBackgrounded() {
@@ -308,6 +313,7 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
         persistAll()
+        markIncomingMessagesRead(chatId)
     }
 
     fun closeActiveChat() {
@@ -765,8 +771,8 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
 
-        // Explicit @AI trigger anywhere inside a 1-on-1 or Group room (only sender calls Gemini & pushes shared reply)
-        if (Regex("(^|\\s)@ai\\b", RegexOption.IGNORE_CASE).containsMatchIn(text)) {
+        // Explicit @AI trigger anywhere inside a 1-on-1 or Group room (only sender calls Groq & pushes shared reply)
+        if (containsExplicitAiMention(text)) {
             val (modeHint, cleanPrompt) = parseAiModeAndPrompt(text)
             appendUserMessage(chat.id, text, effect, unlockAtMs)
             _uiState.update { it.copy(selectedEffect = MessageEffect.NORMAL, replyTargetByChat = it.replyTargetByChat - chat.id) }
@@ -794,8 +800,13 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun containsExplicitAiMention(text: String): Boolean =
+        AI_MENTION_REGEX.containsMatchIn(text)
+
     private fun parseAiModeAndPrompt(raw: String): Pair<String, String> {
-        val afterAi = raw.replaceFirst(Regex("(?i)(^|\\s)@ai\\b"), " ").trim()
+        val afterAi = raw.replaceFirst(AI_MENTION_REGEX, " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
         val firstWord = afterAi.substringBefore(' ').lowercase()
         val rest = afterAi.substringAfter(' ', "").trim()
         return when (firstWord) {
@@ -837,17 +848,30 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         val chatId = _uiState.value.activeChatId ?: return
         dryStreaksByChat[chatId] = 0
         _uiState.update { it.copy(boredomAlertChatIds = it.boredomAlertChatIds - chatId) }
-        val msg = ChatMessage(
-            id = newId(),
-            sender = MessageSender.AI,
-            senderName = "@AI Icebreaker",
-            text = FunPacks.icebreakers.random(),
-            kind = MessageKind.AI_REPLY,
-            aiPersona = AiPersona.COACH,
-            sentToLiveAi = false,
-            effect = MessageEffect.TYPEWRITER
+        summonAiInChat(
+            chatId = chatId,
+            prompt = "Drop one short, super fun icebreaker question for this chat based on our recent vibe.",
+            persona = AiPersona.COACH
         )
-        addAndPersist(chatId, msg, xpGain = 10)
+    }
+
+    private fun buildAiContextMessages(chatId: String): List<AiWingmanClient.ContextMessage> {
+        return _uiState.value.messagesByChat[chatId].orEmpty()
+            .filter {
+                it.sender != MessageSender.SYSTEM &&
+                    !it.viewOnceBurned &&
+                    !it.decryptError &&
+                    it.text.isNotBlank() &&
+                    it.text != AiWingmanClient.MISSING_OR_FAILED_MESSAGE
+            }
+            .takeLast(15)
+            .map {
+                AiWingmanClient.ContextMessage(
+                    senderName = it.senderName.ifBlank { if (it.sender == MessageSender.ME) "You" else "Friend" },
+                    text = it.text,
+                    isAi = it.sender == MessageSender.AI
+                )
+            }
     }
 
     fun summonAi(prompt: String, persona: AiPersona) {
@@ -857,10 +881,7 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun summonAiInChat(chatId: String, prompt: String, persona: AiPersona, modeHint: String = "") {
         val settings = _uiState.value.settings
-        val recentCtx = _uiState.value.messagesByChat[chatId].orEmpty()
-            .filter { it.sender != MessageSender.SYSTEM && !it.viewOnceBurned && it.text.isNotBlank() }
-            .takeLast(8)
-            .map { "${it.senderName}: ${it.text}" }
+        val ctxMessages = buildAiContextMessages(chatId)
         _uiState.update {
             it.copy(
                 typingChatIds = it.typingChatIds + chatId,
@@ -872,26 +893,25 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
             val result = AiWingmanClient.generateReply(
                 prompt = prompt,
                 persona = persona,
-                apiKey = settings.activeAiApiKey,
-                offlineOnly = settings.offlineOnlyAi,
-                modelId = settings.activeAiModelId,
-                recentContext = recentCtx,
+                apiKey = settings.groqApiKey,
+                modelId = settings.groqModelId,
+                contextMessages = ctxMessages,
                 modeHint = modeHint,
-                provider = settings.aiProvider
+                provider = AiProvider.GROQ
             )
             val isLiveSharedRoom = _uiState.value.chats.firstOrNull { it.id == chatId }?.isLiveRoom == true
-            val aiLabel = if (isLiveSharedRoom) "AI" else if (modeHint.isNotBlank()) "@AI ${modeHint.replaceFirstChar { it.uppercase() }}" else "@AI ${persona.label}"
+            val aiLabel = if (isLiveSharedRoom) "AI" else if (modeHint.isNotBlank()) "@AI ${modeHint.replaceFirstChar { it.uppercase() }}" else "@AI"
             val aiMsg = ChatMessage(
                 id = newId(),
-                sender = MessageSender.AI,
+                sender = if (result.isError) MessageSender.SYSTEM else MessageSender.AI,
                 senderName = aiLabel,
                 text = result.text,
-                kind = MessageKind.AI_REPLY,
+                kind = if (result.isError) MessageKind.TEXT else MessageKind.AI_REPLY,
                 aiPersona = persona,
                 sentToLiveAi = result.sentToLiveApi
             )
             _uiState.update { it.copy(typingChatIds = it.typingChatIds - chatId) }
-            addAndPersist(chatId, aiMsg, xpGain = 12)
+            addAndPersist(chatId, aiMsg, xpGain = 0)
         }
     }
 
@@ -900,17 +920,20 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         val msgs = _uiState.value.messagesByChat[chatId].orEmpty()
         val latest = msgs.lastOrNull { it.sender == MessageSender.FRIEND && it.text.isNotBlank() } ?: return
         val settings = _uiState.value.settings
-        val recentCtx = msgs.takeLast(8).filter { it.text.isNotBlank() }.map { "${it.senderName}: ${it.text}" }
+        val ctxMessages = buildAiContextMessages(chatId)
         _uiState.update { it.copy(replySuggestionsLoading = true) }
         viewModelScope.launch(safeHandler) {
             val chips = AiWingmanClient.generateReplySuggestions(
                 latestMessage = latest.text,
-                recentContext = recentCtx,
-                apiKey = settings.activeAiApiKey,
-                offlineOnly = settings.offlineOnlyAi,
-                modelId = settings.activeAiModelId,
-                provider = settings.aiProvider
+                recentContext = emptyList(),
+                apiKey = settings.groqApiKey,
+                modelId = settings.groqModelId,
+                contextMessages = ctxMessages,
+                provider = AiProvider.GROQ
             )
+            if (chips.isEmpty()) {
+                showBanner(AiWingmanClient.MISSING_OR_FAILED_MESSAGE)
+            }
             _uiState.update {
                 it.copy(
                     replySuggestionsLoading = false,
@@ -925,7 +948,9 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun openGhostwriterFor(messageText: String) {
+        val chatId = _uiState.value.activeChatId ?: FunChatStore.SOLO_AI_CHAT_ID
         val settings = _uiState.value.settings
+        val ctxMessages = buildAiContextMessages(chatId)
         _uiState.update {
             it.copy(
                 ghostwriterTarget = messageText,
@@ -937,11 +962,14 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(safeHandler) {
             val (options, isLive) = AiWingmanClient.generateGhostwriter(
                 sourceMessage = messageText,
-                apiKey = settings.activeAiApiKey,
-                offlineOnly = settings.offlineOnlyAi,
-                modelId = settings.activeAiModelId,
-                provider = settings.aiProvider
+                apiKey = settings.groqApiKey,
+                modelId = settings.groqModelId,
+                contextMessages = ctxMessages,
+                provider = AiProvider.GROQ
             )
+            if (options.isEmpty()) {
+                showBanner(AiWingmanClient.MISSING_OR_FAILED_MESSAGE)
+            }
             _uiState.update {
                 it.copy(
                     ghostwriterOptions = options,
@@ -958,30 +986,30 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         val chatId = _uiState.value.activeChatId ?: return
         val settings = _uiState.value.settings
         val persona = if (isRoast) AiPersona.ROASTER else AiPersona.COACH
+        val ctxMessages = buildAiContextMessages(chatId)
         _uiState.update { it.copy(typingChatIds = it.typingChatIds + chatId) }
         viewModelScope.launch(safeHandler) {
             val result = AiWingmanClient.generateRoastOrHype(
                 targetMessage = targetMsg.text,
                 isRoast = isRoast,
-                apiKey = settings.activeAiApiKey,
-                offlineOnly = settings.offlineOnlyAi,
-                modelId = settings.activeAiModelId,
-                provider = settings.aiProvider
+                apiKey = settings.groqApiKey,
+                modelId = settings.groqModelId,
+                contextMessages = ctxMessages,
+                provider = AiProvider.GROQ
             )
-            delay(280)
             val aiMsg = ChatMessage(
                 id = newId(),
-                sender = MessageSender.AI,
+                sender = if (result.isError) MessageSender.SYSTEM else MessageSender.AI,
                 senderName = if (isRoast) "@AI Roast" else "@AI Hype",
                 text = result.text,
-                kind = MessageKind.AI_REPLY,
+                kind = if (result.isError) MessageKind.TEXT else MessageKind.AI_REPLY,
                 aiPersona = persona,
                 sentToLiveAi = result.sentToLiveApi,
                 replyToId = targetMsg.id,
                 replyPreview = targetMsg.text.take(48)
             )
             _uiState.update { it.copy(typingChatIds = it.typingChatIds - chatId) }
-            addAndPersist(chatId, aiMsg, xpGain = 10)
+            addAndPersist(chatId, aiMsg, xpGain = 0)
         }
     }
 
@@ -1599,6 +1627,7 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
             kind = MessageKind.NUDGE
         )
         seenNudgeIds.add(msg.id)
+        FunChatStore.markNudgeTriggered(getApplication(), msg.id)
         addAndPersist(chat.id, msg, xpGain = 6)
         _uiState.update { it.copy(nudgeTriggerKey = it.nudgeTriggerKey + 1, nudgeBannerText = "You nudged ${chat.name}! 👋") }
     }
@@ -1749,12 +1778,12 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun setGroqModelId(modelId: String) {
         val clean = AiWingmanClient.sanitizeGroqModelId(modelId)
-        updateSettings { it.copy(groqModelId = clean) }
+        updateSettings { it.copy(groqModelId = clean, aiProvider = AiProvider.GROQ) }
         showBanner("Groq model set to $clean")
     }
     fun setGroqApiKey(key: String) {
-        updateSettings { it.copy(groqApiKey = key.trim()) }
-        showBanner(if (key.isBlank()) "Groq key cleared — using offline FunPacks." else "Optional Groq key saved locally.")
+        updateSettings { it.copy(groqApiKey = key.trim(), aiProvider = AiProvider.GROQ) }
+        showBanner(if (key.isBlank()) "Groq API key cleared." else "Groq API key saved locally.")
     }
     fun setSoundEnabled(enabled: Boolean) = updateSettings { it.copy(soundEnabled = enabled) }
 
@@ -1940,13 +1969,14 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                         } else {
                             friendTypingLastSeenMsByChat.remove(chat.id)
                         }
-                        if (pulled.messages.isNotEmpty()) anyChanged = true
-                        // Detect incoming Nudge & Vibe Bomb events immediately
+                        if (pulled.messages.isNotEmpty() || pulled.statusUpdates.isNotEmpty()) anyChanged = true
+                        // Detect incoming Nudge & Vibe Bomb events immediately (persisted once per nudge ID)
                         val newestNudge = pulled.messages.lastOrNull {
                             it.kind == MessageKind.NUDGE && it.sender == MessageSender.FRIEND && it.id !in seenNudgeIds
                         }
                         if (newestNudge != null) {
                             seenNudgeIds.add(newestNudge.id)
+                            FunChatStore.markNudgeTriggered(getApplication(), newestNudge.id)
                             _uiState.update {
                                 it.copy(
                                     nudgeTriggerKey = it.nudgeTriggerKey + 1,
@@ -1961,12 +1991,47 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                             seenVibeIds.add(newestVibe.id)
                             triggerVibeOverlay(newestVibe.vibeType)
                         }
+                        val isChatCurrentlyOpen = _uiState.value.activeChatId == chat.id && appInForeground
+                        val toAckDelivered = mutableListOf<String>()
+                        val toAckRead = mutableListOf<String>()
                         _uiState.update { state ->
                             val existingList = state.messagesByChat[chat.id].orEmpty()
-                            val merged = if (pulled.messages.isEmpty()) existingList else mergeMessages(existingList, pulled.messages)
-                            val newItems = merged.size - existingList.size
+                            val mergedBase = if (pulled.messages.isEmpty()) existingList else mergeMessages(existingList, pulled.messages)
+                            val merged = if (pulled.statusUpdates.isEmpty()) {
+                                mergedBase
+                            } else {
+                                mergedBase.map { msg ->
+                                    val remoteStatus = pulled.statusUpdates[msg.id]
+                                    if (remoteStatus != null && remoteStatus.rank > msg.deliveryStatus.rank) {
+                                        msg.copy(deliveryStatus = remoteStatus)
+                                    } else msg
+                                }
+                            }
+                            merged.forEach { msg ->
+                                if (msg.sender == MessageSender.FRIEND) {
+                                    if (isChatCurrentlyOpen && msg.deliveryStatus.rank < DeliveryStatus.READ.rank) {
+                                        toAckRead.add(msg.id)
+                                    } else if (msg.deliveryStatus.rank < DeliveryStatus.DELIVERED.rank) {
+                                        toAckDelivered.add(msg.id)
+                                    }
+                                }
+                            }
+                            val finalMerged = if (toAckRead.isEmpty() && toAckDelivered.isEmpty()) {
+                                merged
+                            } else {
+                                val readSet = toAckRead.toHashSet()
+                                val delivSet = toAckDelivered.toHashSet()
+                                merged.map { msg ->
+                                    when {
+                                        msg.id in readSet -> msg.copy(deliveryStatus = DeliveryStatus.READ)
+                                        msg.id in delivSet -> msg.copy(deliveryStatus = DeliveryStatus.DELIVERED)
+                                        else -> msg
+                                    }
+                                }
+                            }
+                            val newItems = finalMerged.size - existingList.size
                             val unreadBump = if (state.activeChatId != chat.id && newItems > 0 && !chat.isMuted) newItems else 0
-                            val lastTs = merged.lastOrNull()?.timestamp ?: chat.lastActivityAt
+                            val lastTs = finalMerged.lastOrNull()?.timestamp ?: chat.lastActivityAt
                             val nextFriendTyping = if (pulled.friendTyping) {
                                 state.friendTypingChatIds + chat.id
                             } else {
@@ -1980,7 +2045,7 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                                         lastActivityAt = maxOf(c.lastActivityAt, lastTs)
                                     ) else c
                                 },
-                                messagesByChat = if (pulled.messages.isEmpty()) state.messagesByChat else state.messagesByChat + (chat.id to merged),
+                                messagesByChat = state.messagesByChat + (chat.id to finalMerged),
                                 friendTypingChatIds = nextFriendTyping,
                                 remoteVibeNotesByChat = state.remoteVibeNotesByChat + (
                                     chat.id to pulled.vibeNotes.map { rv ->
@@ -2001,6 +2066,17 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                                 )
                             )
                         }
+                        if (toAckDelivered.isNotEmpty() || toAckRead.isNotEmpty()) {
+                            val roomCfg = chat.roomConfig
+                            viewModelScope.launch(Dispatchers.IO + safeHandler) {
+                                toAckDelivered.forEach { msgId ->
+                                    FirebaseRestSync.updateMessageStatus(roomCfg, msgId, DeliveryStatus.DELIVERED)
+                                }
+                                toAckRead.forEach { msgId ->
+                                    FirebaseRestSync.updateMessageStatus(roomCfg, msgId, DeliveryStatus.READ)
+                                }
+                            }
+                        }
                     } else {
                         anyError = true
                         _uiState.update { state ->
@@ -2019,6 +2095,28 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun markIncomingMessagesRead(chatId: String) {
+        val chat = _uiState.value.chats.firstOrNull { it.id == chatId } ?: return
+        if (!chat.isLiveRoom) return
+        val idsToMark = _uiState.value.messagesByChat[chatId].orEmpty()
+            .filter { it.sender == MessageSender.FRIEND && it.deliveryStatus.rank < DeliveryStatus.READ.rank }
+            .map { it.id }
+        if (idsToMark.isEmpty()) return
+        val idSet = idsToMark.toHashSet()
+        _uiState.update { state ->
+            val updated = state.messagesByChat[chatId].orEmpty().map { m ->
+                if (m.id in idSet) m.copy(deliveryStatus = DeliveryStatus.READ) else m
+            }
+            state.copy(messagesByChat = state.messagesByChat + (chatId to updated))
+        }
+        persistAll()
+        viewModelScope.launch(Dispatchers.IO + safeHandler) {
+            idsToMark.forEach { msgId ->
+                FirebaseRestSync.updateMessageStatus(chat.roomConfig, msgId, DeliveryStatus.READ)
+            }
+        }
+    }
+
     private fun mergeMessages(local: List<ChatMessage>, remote: List<ChatMessage>): List<ChatMessage> {
         if (remote.isEmpty()) return local
         val map = LinkedHashMap<String, ChatMessage>()
@@ -2026,8 +2124,13 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         remote.forEach { r ->
             val existing = map[r.id]
             map[r.id] = if (existing != null) {
-                // Keep local tap timestamp stable so incoming updates never reorder outgoing messages
+                // Keep local tap timestamp stable and advance tick status monotonically
                 val burned = existing.viewOnceBurned || r.viewOnceBurned
+                val mergedStatus = if (r.deliveryStatus.rank >= existing.deliveryStatus.rank) {
+                    r.deliveryStatus
+                } else {
+                    existing.deliveryStatus
+                }
                 r.copy(
                     timestamp = existing.timestamp,
                     isPinned = existing.isPinned || r.isPinned,
@@ -2036,14 +2139,14 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                     viewOnceBurned = burned,
                     viewOnceOpenedAt = if (existing.viewOnceOpenedAt > 0L) existing.viewOnceOpenedAt else r.viewOnceOpenedAt,
                     text = if (burned) "🔥 Secret vanished" else r.text,
-                    deliveryStatus = DeliveryStatus.SENT,
+                    deliveryStatus = mergedStatus,
                     giftState = when {
                         existing.giftState != null && r.giftState != null ->
                             r.giftState.copy(opened = existing.giftState.opened || r.giftState.opened)
                         else -> r.giftState
                     }
                 )
-            } else r.copy(deliveryStatus = DeliveryStatus.SENT)
+            } else r
         }
         return map.values.sortedWith(compareBy<ChatMessage> { it.timestamp }.thenBy { it.id })
     }
@@ -2239,5 +2342,9 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         VoiceChangerEngine.releaseAll()
         cleanupVoiceTempDirs()
         super.onCleared()
+    }
+
+    companion object {
+        private val AI_MENTION_REGEX = Regex("(?i)(?:^|(?<![\\w.]))@ai\\b")
     }
 }

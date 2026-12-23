@@ -39,6 +39,30 @@ class FunChatStore(private val context: Context) {
         const val DEMO_ZOYA_CHAT_ID = "chat_demo_zoya"
         private const val LOCK_PREFS_NAME = "funchat_lock_sync"
         private const val KEY_LOCK_ENABLED = "app_lock_enabled"
+        private const val NUDGE_PREFS_NAME = "funchat_nudge_prefs"
+        private const val KEY_LAST_NUDGE_ID = "last_triggered_nudge_id"
+        private const val KEY_SEEN_NUDGE_IDS = "seen_nudge_ids"
+
+        fun loadSeenNudgeIds(context: Context): Set<String> = runCatching {
+            val prefs = context.getSharedPreferences(NUDGE_PREFS_NAME, Context.MODE_PRIVATE)
+            val ids = prefs.getStringSet(KEY_SEEN_NUDGE_IDS, emptySet()).orEmpty().toMutableSet()
+            prefs.getString(KEY_LAST_NUDGE_ID, null)?.takeIf { it.isNotBlank() }?.let(ids::add)
+            ids
+        }.getOrDefault(emptySet())
+
+        fun markNudgeTriggered(context: Context, nudgeId: String) {
+            if (nudgeId.isBlank()) return
+            runCatching {
+                val prefs = context.getSharedPreferences(NUDGE_PREFS_NAME, Context.MODE_PRIVATE)
+                val updated = prefs.getStringSet(KEY_SEEN_NUDGE_IDS, emptySet()).orEmpty().toMutableSet()
+                updated.add(nudgeId)
+                val capped = if (updated.size > 150) updated.toList().takeLast(150).toSet() else updated
+                prefs.edit()
+                    .putString(KEY_LAST_NUDGE_ID, nudgeId)
+                    .putStringSet(KEY_SEEN_NUDGE_IDS, capped)
+                    .apply()
+            }
+        }
 
         fun isAppLockEnabledSync(context: Context): Boolean = runCatching {
             context.getSharedPreferences(LOCK_PREFS_NAME, Context.MODE_PRIVATE)
@@ -108,12 +132,12 @@ class FunChatStore(private val context: Context) {
             wallpaperId = enumOrDefault(prefs[Keys.WALLPAPER_ID], com.example.model.WallpaperId.THEME_DEFAULT),
             bubbleStyle = enumOrDefault(prefs[Keys.BUBBLE_STYLE], BubbleStyle.MODERN_PILL),
             defaultPersona = enumOrDefault(prefs[Keys.DEFAULT_PERSONA], AiPersona.ROASTER),
-            aiProvider = enumOrDefault(prefs[Keys.AI_PROVIDER], AiProvider.GEMINI),
-            offlineOnlyAi = prefs[Keys.OFFLINE_ONLY_AI] ?: false,
+            aiProvider = AiProvider.GROQ,
+            offlineOnlyAi = false,
             geminiApiKey = prefs[Keys.GEMINI_API_KEY] ?: "",
             geminiModelId = prefs[Keys.GEMINI_MODEL_ID] ?: "gemini-3.5-flash-lite",
             groqApiKey = prefs[Keys.GROQ_API_KEY] ?: "",
-            groqModelId = prefs[Keys.GROQ_MODEL_ID] ?: "llama-3.3-70b-versatile",
+            groqModelId = prefs[Keys.GROQ_MODEL_ID]?.takeIf { it.isNotBlank() } ?: "openai/gpt-oss-120b",
             autoClear = enumOrDefault(prefs[Keys.AUTO_CLEAR], AutoClearOption.OFF),
             pinEnabled = prefs[Keys.PIN_ENABLED] ?: false,
             pinHash = prefs[Keys.PIN_HASH] ?: "",
@@ -401,10 +425,10 @@ class FunChatStore(private val context: Context) {
                 wallpaperId = enumOrDefault(sObj.optString("wallpaperId"), currentSettings.wallpaperId),
                 bubbleStyle = enumOrDefault(sObj.optString("bubbleStyle"), currentSettings.bubbleStyle),
                 defaultPersona = enumOrDefault(sObj.optString("defaultPersona"), currentSettings.defaultPersona),
-                aiProvider = enumOrDefault(sObj.optString("aiProvider"), currentSettings.aiProvider),
-                offlineOnlyAi = sObj.optBoolean("offlineOnlyAi", currentSettings.offlineOnlyAi),
+                aiProvider = AiProvider.GROQ,
+                offlineOnlyAi = false,
                 geminiModelId = sObj.optString("geminiModelId", currentSettings.geminiModelId).ifBlank { "gemini-3.5-flash-lite" },
-                groqModelId = sObj.optString("groqModelId", currentSettings.groqModelId).ifBlank { "llama-3.3-70b-versatile" },
+                groqModelId = sObj.optString("groqModelId", currentSettings.groqModelId).ifBlank { "openai/gpt-oss-120b" },
                 autoClear = enumOrDefault(sObj.optString("autoClear"), AutoClearOption.OFF),
                 myMood = enumOrDefault(sObj.optString("myMood"), currentSettings.myMood),
                 myVibeNote = sObj.optString("myVibeNote", currentSettings.myVibeNote),

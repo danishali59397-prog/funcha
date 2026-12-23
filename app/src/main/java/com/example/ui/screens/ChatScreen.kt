@@ -14,10 +14,14 @@ import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -73,7 +77,6 @@ import androidx.compose.material.icons.rounded.Style
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -103,6 +106,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextRange
@@ -221,15 +225,10 @@ fun ChatScreen(
     var lastSeenNewestId by remember(chat.id) { mutableStateOf(messages.lastOrNull()?.id) }
 
     val context = LocalContext.current
+    val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
     val nudgeShake = remember { Animatable(0f) }
-    val streakTransition = rememberInfiniteTransition(label = "streak_pulse")
-    val streakPulse by streakTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = 1.08f,
-        animationSpec = infiniteRepeatable(tween(950), RepeatMode.Reverse),
-        label = "streak_scale"
-    )
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
     var isRecording by remember { mutableStateOf(false) }
     var recordElapsedMs by remember { mutableLongStateOf(0L) }
     var selectedVoicePreset by remember { mutableStateOf(VoicePreset.NORMAL) }
@@ -307,6 +306,19 @@ fun ChatScreen(
         }
     }
 
+    // Keep latest message & "typing..." indicator clearly visible when keyboard opens or peer starts typing
+    LaunchedEffect(imeBottomPx) {
+        if (imeBottomPx > 0 && isAtBottom && (reversedMessages.isNotEmpty() || state.isTypingActive || isFriendTyping)) {
+            listState.animateScrollToItem(0)
+        }
+    }
+
+    LaunchedEffect(state.isTypingActive, isFriendTyping) {
+        if ((state.isTypingActive || isFriendTyping) && isAtBottom) {
+            listState.animateScrollToItem(0)
+        }
+    }
+
     LaunchedEffect(state.nudgeTriggerKey) {
         if (state.nudgeTriggerKey == 0) return@LaunchedEffect
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -343,24 +355,22 @@ fun ChatScreen(
             .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
             .graphicsLayer { translationX = nudgeShake.value }
     ) {
-        // Header Card with smooth Back button, per-chat identity, lock/solo badge, mood pill, XP/streak
+        // Fixed, compact top chat header (never shifts or jumps when keyboard opens)
         Surface(
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
             tonalElevation = 3.dp,
             border = BorderStroke(0.5.dp, palette.borderColor.copy(alpha = 0.45f)),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(64.dp)
         ) {
-            Column(
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 4.dp, end = 12.dp, top = 8.dp, bottom = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    .fillMaxSize()
+                    .padding(start = 4.dp, end = 12.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -465,62 +475,11 @@ fun ChatScreen(
                             text = "${state.settings.myMood.emoji} ${state.settings.myMood.label}",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
                         )
                     }
-                }
-
-                // Per-chat Streaks & XP bar (tap streak to open Friendship Wrapped Card + Mini Chat Pet)
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 8.dp)
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = palette.sparkColor.copy(alpha = 0.16f),
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .graphicsLayer {
-                                scaleX = if (chat.stats.streakDays > 0) streakPulse else 1f
-                                scaleY = if (chat.stats.streakDays > 0) streakPulse else 1f
-                            }
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { showWrappedDialog = true }
-                            .testTag("streak_wrapped_button")
-                    ) {
-                        Text(
-                            text = "🔥 ${chat.stats.streakDays}",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                            color = palette.sparkColor,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
-                    }
-                    Text(
-                        text = chat.stats.levelTitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.clickable { showWrappedDialog = true }
-                    )
-                    LinearProgressIndicator(
-                        progress = { chat.stats.progressFraction },
-                        color = palette.colorScheme.primary,
-                        trackColor = palette.borderColor.copy(alpha = 0.4f),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                    )
-                    Text(
-                        text = "${chat.stats.xp} XP",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
             }
         }
 
@@ -636,11 +595,25 @@ fun ChatScreen(
             ) {
                 if (state.isTypingActive) {
                     item(key = "ai_typing_indicator", contentType = "typing") {
-                        TypingDotsBubble(label = "@AI is thinking...")
+                        TypingDotsBubble(
+                            label = "@AI is thinking...",
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = tween(220),
+                                placementSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                fadeOutSpec = tween(150)
+                            )
+                        )
                     }
                 } else if (isFriendTyping) {
                     item(key = "friend_typing_indicator", contentType = "typing") {
-                        TypingDotsBubble(label = "${chat.name} is typing...")
+                        TypingDotsBubble(
+                            label = "${chat.name} is typing...",
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = tween(220),
+                                placementSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                fadeOutSpec = tween(150)
+                            )
+                        )
                     }
                 }
 
@@ -692,7 +665,15 @@ fun ChatScreen(
                         onLikelyVote = { vote -> viewModel.voteLikely(msg.id, vote) },
                         onQuizAnswer = { idx -> viewModel.answerQuiz(msg.id, idx) },
                         onQuizReset = { viewModel.resetQuiz(msg.id) },
-                        onTruthGuess = { idx -> viewModel.guessTruth(msg.id, idx) }
+                        onTruthGuess = { idx -> viewModel.guessTruth(msg.id, idx) },
+                        modifier = Modifier.animateItem(
+                            fadeInSpec = tween(220),
+                            placementSpec = spring(
+                                dampingRatio = Spring.DampingRatioLowBouncy,
+                                stiffness = Spring.StiffnessMediumLow
+                            ),
+                            fadeOutSpec = tween(140)
+                        )
                     )
                 }
 
@@ -1341,18 +1322,21 @@ private fun FunToolPill(
 }
 
 @Composable
-private fun TypingDotsBubble(label: String? = null) {
+private fun TypingDotsBubble(
+    label: String? = null,
+    modifier: Modifier = Modifier
+) {
     val transition = rememberInfiniteTransition(label = "typing")
     val a1 by transition.animateFloat(0.25f, 1f, infiniteRepeatable(tween(420), RepeatMode.Reverse), label = "d1")
     val a2 by transition.animateFloat(0.25f, 1f, infiniteRepeatable(tween(420, delayMillis = 140), RepeatMode.Reverse), label = "d2")
     val a3 by transition.animateFloat(0.25f, 1f, infiniteRepeatable(tween(420, delayMillis = 280), RepeatMode.Reverse), label = "d3")
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .padding(horizontal = 16.dp, vertical = 6.dp)
+        modifier = modifier
+            .padding(horizontal = 12.dp, vertical = 4.dp)
             .clip(RoundedCornerShape(18.dp))
             .background(LocalFunPalette.current.friendBubble)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         if (!label.isNullOrBlank()) {
@@ -1365,7 +1349,7 @@ private fun TypingDotsBubble(label: String? = null) {
         listOf(a1, a2, a3).forEach { a ->
             Box(
                 modifier = Modifier
-                    .size(7.dp)
+                    .size(6.dp)
                     .alpha(a)
                     .clip(CircleShape)
                     .background(LocalFunPalette.current.onFriendBubble)

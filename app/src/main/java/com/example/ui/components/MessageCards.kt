@@ -37,8 +37,12 @@ import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Done
+import androidx.compose.material.icons.rounded.DoneAll
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.Stop
@@ -203,7 +207,7 @@ fun ChatMessageRow(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp),
+            .padding(horizontal = 10.dp, vertical = 3.dp),
         horizontalAlignment = if (isMe) Alignment.End else Alignment.Start
     ) {
         // Sender label + AI badge (always shown for group friends, AI, and non-self bubbles)
@@ -223,16 +227,12 @@ fun ChatMessageRow(
                 if (isAi) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
-                        color = if (message.sentToLiveAi) {
-                            palette.sparkColor.copy(alpha = 0.22f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant
-                        }
+                        color = palette.sparkColor.copy(alpha = 0.2f)
                     ) {
                         Text(
-                            text = if (message.sentToLiveAi) "Sent to AI" else "Offline FunPack",
+                            text = if (message.sentToLiveAi) "Groq AI" else "@AI",
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (message.sentToLiveAi) palette.sparkColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = palette.sparkColor,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
@@ -273,7 +273,7 @@ fun ChatMessageRow(
                 border = borderStroke,
                 tonalElevation = if (isMe) 2.dp else 1.dp,
                 modifier = Modifier
-                    .widthIn(max = 305.dp)
+                    .widthIn(max = 290.dp)
                     .graphicsLayer {
                         scaleX = slamScale.value
                         scaleY = slamScale.value
@@ -306,7 +306,7 @@ fun ChatMessageRow(
                     )
                     .testTag("message_bubble_${message.id}")
             ) {
-                Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp)) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                     // Reply quote strip
                     if (!message.replyPreview.isNullOrBlank()) {
                         Surface(
@@ -650,20 +650,38 @@ fun ChatMessageRow(
                             color = fgColor.copy(alpha = 0.68f)
                         )
                         if (isMe) {
-                            val statusLabel = when (message.deliveryStatus) {
-                                DeliveryStatus.SENDING -> "Sending…"
-                                DeliveryStatus.QUEUED -> "Queued"
-                                DeliveryStatus.SENT -> "✓"
+                            when (message.deliveryStatus) {
+                                DeliveryStatus.SENDING -> Icon(
+                                    Icons.Rounded.Schedule,
+                                    contentDescription = "Sending",
+                                    tint = fgColor.copy(alpha = 0.62f),
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                DeliveryStatus.QUEUED -> Icon(
+                                    Icons.Rounded.ErrorOutline,
+                                    contentDescription = "Pending retry",
+                                    tint = palette.sparkColor,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                DeliveryStatus.SENT -> Icon(
+                                    Icons.Rounded.Done,
+                                    contentDescription = "Sent",
+                                    tint = fgColor.copy(alpha = 0.65f),
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                DeliveryStatus.DELIVERED -> Icon(
+                                    Icons.Rounded.DoneAll,
+                                    contentDescription = "Delivered",
+                                    tint = fgColor.copy(alpha = 0.68f),
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                DeliveryStatus.READ -> Icon(
+                                    Icons.Rounded.DoneAll,
+                                    contentDescription = "Read",
+                                    tint = Color(0xFF38BDF8),
+                                    modifier = Modifier.size(15.dp)
+                                )
                             }
-                            Text(
-                                text = statusLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (message.deliveryStatus == DeliveryStatus.QUEUED) {
-                                    palette.sparkColor
-                                } else {
-                                    fgColor.copy(alpha = 0.65f)
-                                }
-                            )
                         }
                     }
                 }
@@ -894,7 +912,10 @@ private fun StyledTextMessageBody(
         MessageEffect.NORMAL -> {
             Text(
                 text = message.text,
-                style = MaterialTheme.typography.bodyLarge,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = 15.sp,
+                    lineHeight = 20.sp
+                ),
                 color = fgColor
             )
         }
