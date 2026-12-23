@@ -14,16 +14,21 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 /**
- * Groq & Gemini-powered @AI Assistant & Wingman client (no offline mock fallbacks).
- * - Groq endpoint: https://api.groq.com/openai/v1/chat/completions
- * - Default model: qwen/qwen3.8-27b (editable in Settings, supports '/', '-', '.', numbers).
- * - Sends the last 10-15 decrypted chat messages with sender names as conversation context.
+ * Gemini & Groq-powered @AI Assistant & Wingman client (no offline mock fallbacks).
+ * - Default provider: Gemini (gemini-3.5-flash-lite)
+ * - Optional provider: Groq (https://api.groq.com/openai/v1/chat/completions, default qwen/qwen3.8-27b)
+ * - Sends the last 10 decrypted chat messages with sender labels as conversation context.
  */
 object AiWingmanClient {
     const val DEFAULT_MODEL_ID = "gemini-3.5-flash-lite"
     const val DEFAULT_GROQ_MODEL_ID = "qwen/qwen3.8-27b"
+    val GEMINI_MODEL_PRESETS: List<Pair<String, String>> = listOf(
+        "gemini-3.5-flash-lite" to "gemini-3.5-flash-lite (Default, Fast)",
+        "gemini-3.5-flash" to "gemini-3.5-flash",
+        "gemini-3.8-flash" to "gemini-3.8-flash"
+    )
     val GROQ_MODEL_PRESETS: List<Pair<String, String>> = listOf(
-        "qwen/qwen3.8-27b" to "qwen/qwen3.8-27b (Default)",
+        "qwen/qwen3.8-27b" to "qwen/qwen3.8-27b",
         "openai/gpt-oss-120b" to "openai/gpt-oss-120b",
         "openai/gpt-oss-20b" to "openai/gpt-oss-20b"
     )
@@ -35,14 +40,10 @@ object AiWingmanClient {
     fun errorMessageFor(provider: AiProvider): String =
         if (provider == AiProvider.GEMINI) MISSING_OR_FAILED_GEMINI_MESSAGE else MISSING_OR_FAILED_MESSAGE
 
-    private fun buildMetaAiSystemPrompt(friendName: String): String {
-        val cleanFriend = friendName.trim().ifBlank { "Friend" }
-        return "You are @AI, sitting as a third person in a chat between [You] and [$cleanFriend]. " +
-            "Read the sender labels carefully. " +
-            "When [You] ask about a quoted message from [$cleanFriend], you are commenting on what [$cleanFriend] said—NEVER accuse [You] of saying [$cleanFriend]'s message. " +
-            "Reply warmly, playfully, and smartly in 1–2 short sentences of natural Roman Urdu like Instagram's Meta AI. " +
-            "Output ONLY your final plain-text reply: never include <think> tags, reasoning notes, meta-commentary, or markdown formatting like **bold**, headings, or backticks."
-    }
+    private fun buildMetaAiSystemPrompt(): String =
+        "You are @AI, a smart, sensible, and friendly assistant inside a chat between You and the user's friend. " +
+            "Read sender labels carefully so you never confuse the user with their friend. " +
+            "Reply naturally in 1–2 short sentences of crisp Roman Urdu, just like Instagram's Meta AI."
 
     private fun formatSpeakerLabel(msg: ContextMessage, fallbackFriend: String): String = when {
         msg.isAi -> "@AI"
@@ -57,12 +58,12 @@ object AiWingmanClient {
     ): String {
         val cleanFriend = friendName.trim().ifBlank { "Friend" }
         return when {
-            contextMessages.isNotEmpty() -> contextMessages.takeLast(15).joinToString("\n") { msg ->
+            contextMessages.isNotEmpty() -> contextMessages.takeLast(10).joinToString("\n") { msg ->
                 val label = formatSpeakerLabel(msg, cleanFriend)
                 val body = msg.text.replace("\n", " ").trim().take(260)
                 "[$label]: $body"
             }
-            legacyContext.isNotEmpty() -> legacyContext.takeLast(15).joinToString("\n") { line ->
+            legacyContext.isNotEmpty() -> legacyContext.takeLast(10).joinToString("\n") { line ->
                 line.replace("\n", " ").trim().take(240)
             }
             else -> "(No earlier messages yet)"
@@ -96,11 +97,11 @@ object AiWingmanClient {
         persona: AiPersona = AiPersona.ALL_TYPE,
         apiKey: String,
         offlineOnly: Boolean = false,
-        modelId: String = DEFAULT_GROQ_MODEL_ID,
+        modelId: String = DEFAULT_MODEL_ID,
         recentContext: List<String> = emptyList(),
         contextMessages: List<ContextMessage> = emptyList(),
         modeHint: String = "",
-        provider: AiProvider = AiProvider.GROQ,
+        provider: AiProvider = AiProvider.GEMINI,
         quotedContext: String = "",
         quotedSenderName: String = "",
         quotedIsAi: Boolean = false,
@@ -128,27 +129,21 @@ object AiWingmanClient {
         val transcript = formatHistoryTranscript(contextMessages, recentContext, cleanFriend)
         val composedPrompt = if (cleanQuoted.isNotBlank()) {
             """
-            Recent chat between You and $cleanFriend:
+            Recent chat history:
             $transcript
 
-            ---
-            You are replying directly to this specific message written by $cleanSender:
-            "$cleanQuoted"
-
-            Now [You] ask @AI:
-            "$userQuestion"
+            Quoted message by [$cleanSender]: "$cleanQuoted"
+            Question from [You] to @AI: "$userQuestion"
             """.trimIndent()
         } else {
             """
-            Recent chat between You and $cleanFriend:
+            Recent chat history:
             $transcript
 
-            ---
-            Now [You] ask @AI:
-            "$userQuestion"
+            Question from [You] to @AI: "$userQuestion"
             """.trimIndent()
         }
-        val sysPrompt = buildMetaAiSystemPrompt(cleanFriend)
+        val sysPrompt = buildMetaAiSystemPrompt()
         val res = callProvider(
             provider = provider,
             systemPrompt = sysPrompt,
@@ -170,10 +165,10 @@ object AiWingmanClient {
         sourceMessage: String,
         apiKey: String,
         offlineOnly: Boolean = false,
-        modelId: String = DEFAULT_GROQ_MODEL_ID,
+        modelId: String = DEFAULT_MODEL_ID,
         recentContext: List<String> = emptyList(),
         contextMessages: List<ContextMessage> = emptyList(),
-        provider: AiProvider = AiProvider.GROQ
+        provider: AiProvider = AiProvider.GEMINI
     ): Pair<List<GhostwriterOption>, Boolean> = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         val cleanSource = sourceMessage.trim().take(300)
@@ -204,9 +199,9 @@ object AiWingmanClient {
         recentContext: List<String>,
         apiKey: String,
         offlineOnly: Boolean = false,
-        modelId: String = DEFAULT_GROQ_MODEL_ID,
+        modelId: String = DEFAULT_MODEL_ID,
         contextMessages: List<ContextMessage> = emptyList(),
-        provider: AiProvider = AiProvider.GROQ
+        provider: AiProvider = AiProvider.GEMINI
     ): List<String> = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         val cleanLatest = latestMessage.trim().take(240)
@@ -237,9 +232,9 @@ object AiWingmanClient {
         isRoast: Boolean,
         apiKey: String,
         offlineOnly: Boolean = false,
-        modelId: String = DEFAULT_GROQ_MODEL_ID,
+        modelId: String = DEFAULT_MODEL_ID,
         contextMessages: List<ContextMessage> = emptyList(),
-        provider: AiProvider = AiProvider.GROQ
+        provider: AiProvider = AiProvider.GEMINI
     ): AiResponse = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         val snippet = targetMessage.trim().take(240)
@@ -282,7 +277,7 @@ object AiWingmanClient {
     }
 
     private fun buildSystemPrompt(persona: AiPersona, modeHint: String): String =
-        buildMetaAiSystemPrompt(friendName = "Friend")
+        buildMetaAiSystemPrompt()
 
     private fun buildConversationMessages(
         systemPrompt: String,
@@ -386,7 +381,6 @@ object AiWingmanClient {
                 put("system_instruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
                 put("contents", contents)
                 put("generationConfig", JSONObject().apply {
-                    put("temperature", 0.85)
                     put("maxOutputTokens", maxTokens)
                 })
             }
@@ -432,7 +426,8 @@ object AiWingmanClient {
             val bodyJson = JSONObject().apply {
                 put("model", modelId)
                 put("messages", messages)
-                put("temperature", 0.85)
+                put("temperature", 0.4)
+                put("top_p", 0.9)
                 put("max_tokens", maxTokens)
             }
             val request = Request.Builder()

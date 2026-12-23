@@ -466,7 +466,7 @@ data class AppSettings(
     val wallpaperId: WallpaperId = WallpaperId.THEME_DEFAULT,
     val bubbleStyle: BubbleStyle = BubbleStyle.MODERN_PILL,
     val defaultPersona: AiPersona = AiPersona.ALL_TYPE,
-    val aiProvider: AiProvider = AiProvider.GROQ,
+    val aiProvider: AiProvider = AiProvider.GEMINI,
     val offlineOnlyAi: Boolean = false,
     val geminiApiKey: String = "",
     val geminiModelId: String = "gemini-3.5-flash-lite",

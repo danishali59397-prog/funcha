@@ -322,7 +322,7 @@ fun SettingsScreen(
                         )
                     }
                     Text(
-                        "When you mention or reply to @AI, the last 10–15 messages are sent securely to ${if (isGemini) "Gemini" else "Groq"} for sharp, context-aware replies.",
+                        "When you mention or reply to @AI, the last 10–12 messages are sent securely to ${if (isGemini) "Gemini" else "Groq"} for sharp, context-aware replies.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -330,16 +330,16 @@ fun SettingsScreen(
                     Text("AI Provider", style = MaterialTheme.typography.labelLarge)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
-                            selected = !isGemini,
-                            onClick = { onSelectAiProvider(AiProvider.GROQ) },
-                            label = { Text("⚡ Groq (Default)") },
-                            modifier = Modifier.testTag("provider_chip_groq")
-                        )
-                        FilterChip(
                             selected = isGemini,
                             onClick = { onSelectAiProvider(AiProvider.GEMINI) },
-                            label = { Text("✨ Gemini") },
+                            label = { Text("✨ Gemini (Default)") },
                             modifier = Modifier.testTag("provider_chip_gemini")
+                        )
+                        FilterChip(
+                            selected = !isGemini,
+                            onClick = { onSelectAiProvider(AiProvider.GROQ) },
+                            label = { Text("⚡ Groq") },
+                            modifier = Modifier.testTag("provider_chip_groq")
                         )
                     }
 
@@ -351,7 +351,7 @@ fun SettingsScreen(
                             label = { Text("Groq API Key") },
                             placeholder = { Text("gsk_...") },
                             supportingText = if (settings.groqApiKey.isBlank()) {
-                                { Text("Required for @AI replies (api.groq.com)") }
+                                { Text("Required when Groq is selected (api.groq.com)") }
                             } else {
                                 { Text("Saved locally — using api.groq.com with Bearer token") }
                             },
@@ -368,7 +368,7 @@ fun SettingsScreen(
                             onValueChange = { groqModelDraft = it },
                             label = { Text("Groq Model ID") },
                             placeholder = { Text("qwen/qwen3.8-27b") },
-                            supportingText = { Text("Default: qwen/qwen3.8-27b — tap a preset below or type any model ID") },
+                            supportingText = { Text("Tap a preset below or type any Groq model ID") },
                             keyboardOptions = KeyboardOptions(
                                 keyboardType = KeyboardType.Ascii,
                                 autoCorrectEnabled = false
@@ -414,7 +414,7 @@ fun SettingsScreen(
                             label = { Text("Gemini API Key") },
                             placeholder = { Text("AIza...") },
                             supportingText = if (settings.geminiApiKey.isBlank()) {
-                                { Text("Required when Gemini is selected") }
+                                { Text("Required for @AI replies (generativelanguage.googleapis.com)") }
                             } else {
                                 { Text("Saved locally — using generativelanguage.googleapis.com") }
                             },
@@ -431,7 +431,7 @@ fun SettingsScreen(
                             onValueChange = { modelIdDraft = it },
                             label = { Text("Gemini Model ID") },
                             placeholder = { Text("gemini-3.5-flash-lite") },
-                            supportingText = { Text("e.g. gemini-3.5-flash-lite or gemini-2.5-flash") },
+                            supportingText = { Text("Default: gemini-3.5-flash-lite — tap a preset below or type any model ID") },
                             keyboardOptions = KeyboardOptions(
                                 keyboardType = KeyboardType.Ascii,
                                 autoCorrectEnabled = false
@@ -439,6 +439,23 @@ fun SettingsScreen(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth().testTag("gemini_model_id_input")
                         )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            com.example.network.AiWingmanClient.GEMINI_MODEL_PRESETS.forEach { (modelId, label) ->
+                                val isSelected = modelIdDraft.trim() == modelId
+                                FilterChip(
+                                    selected = isSelected,
+                                    onClick = {
+                                        modelIdDraft = modelId
+                                        onSaveGeminiModelId(modelId)
+                                    },
+                                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.testTag("gemini_preset_${modelId.replace('/', '_').replace('-', '_').replace('.', '_')}")
+                                )
+                            }
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             OutlinedButton(
                                 onClick = { onSaveGeminiKey(apiKeyDraft) },

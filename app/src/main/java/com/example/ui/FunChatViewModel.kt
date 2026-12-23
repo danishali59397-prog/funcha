@@ -919,7 +919,7 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                     !it.text.startsWith("Groq error (") &&
                     !it.text.startsWith("Gemini error (")
             }
-        val tail = recent.takeLast(15)
+        val tail = recent.takeLast(10)
         val hasQuotedInTail = quotedMessageId != null && tail.any { it.id == quotedMessageId }
         val prepended = if (quotedMessageText.isNotBlank() && !hasQuotedInTail) {
             listOf(
