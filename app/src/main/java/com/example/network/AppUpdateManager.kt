@@ -7,7 +7,6 @@ import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
-import com.example.AppConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -38,7 +37,7 @@ sealed interface UpdateCheckResult {
  */
 object AppUpdateManager {
     const val UPDATE_ENDPOINT_URL: String =
-        "${AppConfig.DEFAULT_FIREBASE_RTDB_URL}/app_updates/funchat.json"
+        "https://gen-lang-client-0945888326-default-rtdb.firebaseio.com/app_updates/funchat.json"
 
     private const val UPDATES_SUBDIR = "updates"
     private const val APK_FILE_NAME = "funchat-update.apk"
