@@ -88,6 +88,20 @@ data class PinnedMemoryEntry(
     val message: ChatMessage
 )
 
+data class PendingAiRetry(
+    val prompt: String,
+    val parentMessageId: String? = null,
+    val parentConfirmedTs: Long = 0L,
+    val quotedMessage: String = "",
+    val quotedMessageId: String? = null,
+    val quotedSenderName: String = "",
+    val quotedSenderId: String = "",
+    val quotedIsAi: Boolean = false,
+    val userName: String = "",
+    val friendName: String = "Friend",
+    val message: String = "@AI busy right now — tap to retry"
+)
+
 data class FunChatUiState(
     val chats: List<ChatThread> = emptyList(),
     val messagesByChat: Map<String, List<ChatMessage>> = emptyMap(),
@@ -122,7 +136,8 @@ data class FunChatUiState(
     val ghostwriterLiveBadge: Boolean = false,
     val replySuggestionsByChat: Map<String, List<String>> = emptyMap(),
     val replySuggestionsLoading: Boolean = false,
-    val remoteVibeNotesByChat: Map<String, List<VibeNoteEntry>> = emptyMap()
+    val remoteVibeNotesByChat: Map<String, List<VibeNoteEntry>> = emptyMap(),
+    val aiRetryNoticeByChat: Map<String, PendingAiRetry> = emptyMap()
 ) {
     val activeChat: ChatThread?
         get() = activeChatId?.let { id -> chats.firstOrNull { it.id == id } }
@@ -1057,6 +1072,37 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    fun resetAiMemory(chatId: String) {
+        val now = System.currentTimeMillis()
+        FunChatStore.setAiContextResetTimestamp(getApplication(), chatId, now)
+        _uiState.update { it.copy(aiRetryNoticeByChat = it.aiRetryNoticeByChat - chatId) }
+        showBanner("@AI memory reset — starting fresh from now!")
+    }
+
+    fun dismissAiRetryNotice(chatId: String) {
+        _uiState.update { it.copy(aiRetryNoticeByChat = it.aiRetryNoticeByChat - chatId) }
+    }
+
+    fun retryPendingAi(chatId: String) {
+        val pending = _uiState.value.aiRetryNoticeByChat[chatId] ?: return
+        _uiState.update { it.copy(aiRetryNoticeByChat = it.aiRetryNoticeByChat - chatId) }
+        viewModelScope.launch(Dispatchers.IO + safeHandler) {
+            summonAiSequential(
+                chatId = chatId,
+                prompt = pending.prompt,
+                parentMessageId = pending.parentMessageId,
+                parentConfirmedTs = pending.parentConfirmedTs,
+                quotedMessage = pending.quotedMessage,
+                quotedMessageId = pending.quotedMessageId,
+                quotedSenderName = pending.quotedSenderName,
+                quotedSenderId = pending.quotedSenderId,
+                quotedIsAi = pending.quotedIsAi,
+                userName = pending.userName,
+                friendName = pending.friendName
+            )
+        }
+    }
+
     private fun buildAiContextMessages(
         chatId: String,
         quotedMessageId: String? = null,
@@ -1069,20 +1115,19 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         val myId = myRealId()
         val myRealName = if (chat != null) myDisplayNameFor(chat) else fallbackSelfName()
         val fallbackFriend = if (chat == null || chat.type == ChatType.SOLO_AI) "Friend" else sanitizeRealName(chat.name, fallback = "Friend")
+        val resetTs = FunChatStore.getAiContextResetTimestamp(getApplication(), chatId)
         val recent = _uiState.value.messagesByChat[chatId].orEmpty()
             .filter {
                 it.sender != MessageSender.SYSTEM &&
                     !it.viewOnceBurned &&
                     !it.decryptError &&
                     it.text.isNotBlank() &&
-                    it.text != AiWingmanClient.MISSING_OR_FAILED_MESSAGE &&
-                    it.text != AiWingmanClient.MISSING_OR_FAILED_GEMINI_MESSAGE &&
-                    !it.text.startsWith("Groq error (") &&
-                    !it.text.startsWith("Gemini error (")
+                    (resetTs <= 0L || it.effectiveTimestamp >= resetTs) &&
+                    !AiWingmanClient.isRawApiError(it.text)
             }
-        val tail = recent.takeLast(20)
+        val tail = recent.takeLast(12)
         val hasQuotedInTail = quotedMessageId != null && tail.any { it.id == quotedMessageId }
-        val prepended = if (quotedMessageText.isNotBlank() && !hasQuotedInTail) {
+        val prepended = if (quotedMessageText.isNotBlank() && !hasQuotedInTail && !AiWingmanClient.isRawApiError(quotedMessageText)) {
             listOf(
                 AiWingmanClient.ContextMessage(
                     senderName = when {
@@ -1155,7 +1200,16 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                 quotedSenderId = quotedSenderId,
                 quotedIsAi = quotedIsAi
             )
-            _uiState.update { it.copy(typingChatIds = it.typingChatIds + chatId) }
+            val previousUserMessage = ctxMessages
+                .lastOrNull { !it.isAi && it.senderId != "funchat_ai" && !AiWingmanClient.isRawApiError(it.text) }
+                ?.text
+                .orEmpty()
+            _uiState.update {
+                it.copy(
+                    typingChatIds = it.typingChatIds + chatId,
+                    aiRetryNoticeByChat = it.aiRetryNoticeByChat - chatId
+                )
+            }
             val result = AiWingmanClient.generateReply(
                 prompt = prompt,
                 apiKey = settings.activeAiApiKey,
@@ -1168,34 +1222,65 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
                 quotedIsAi = quotedIsAi,
                 userName = resolvedUser,
                 friendName = resolvedFriend,
-                currentUserId = myId
+                currentUserId = myId,
+                previousUserMessage = previousUserMessage,
+                fallbackGroqApiKey = settings.groqApiKey,
+                fallbackGroqModelId = settings.groqModelId
             )
-            val isError = result.isError
+            _uiState.update { it.copy(typingChatIds = it.typingChatIds - chatId) }
+            if (result.isError) {
+                // Do NOT save raw HTTP 503/429 or API error text into Firebase chat history
+                val noKeyConfigured = settings.activeAiApiKey.isBlank() &&
+                    !(settings.aiProvider == AiProvider.GEMINI && settings.groqApiKey.isNotBlank())
+                val noticeText = if (noKeyConfigured) {
+                    AiWingmanClient.errorMessageFor(settings.aiProvider)
+                } else {
+                    "@AI busy right now — tap to retry"
+                }
+                val retryInfo = PendingAiRetry(
+                    prompt = prompt,
+                    parentMessageId = parentMessageId,
+                    parentConfirmedTs = parentConfirmedTs,
+                    quotedMessage = quotedMessage,
+                    quotedMessageId = quotedMessageId,
+                    quotedSenderName = quotedSenderName,
+                    quotedSenderId = quotedSenderId,
+                    quotedIsAi = quotedIsAi,
+                    userName = resolvedUser,
+                    friendName = resolvedFriend,
+                    message = noticeText
+                )
+                _uiState.update {
+                    it.copy(aiRetryNoticeByChat = it.aiRetryNoticeByChat + (chatId to retryInfo))
+                }
+                showBanner(noticeText)
+                return@withLock
+            }
+
             val maxExistingTs = _uiState.value.messagesByChat[chatId].orEmpty().maxOfOrNull { it.effectiveTimestamp } ?: 0L
             val aiTs = maxOf(System.currentTimeMillis(), parentConfirmedTs + 1L, maxExistingTs + 1L)
             val aiPushKey = RoomCrypto.generateFirebasePushKey(aiTs)
             val aiMsg = ChatMessage(
                 id = aiPushKey,
                 firebaseKey = aiPushKey,
-                sender = if (isError) MessageSender.SYSTEM else MessageSender.AI,
+                sender = MessageSender.AI,
                 senderName = "@AI",
-                senderId = if (isError) "" else "funchat_ai",
+                senderId = "funchat_ai",
                 text = result.text,
                 timestamp = aiTs,
                 clientSeq = nextClientSeq(),
-                timestampPending = isLive && !isError,
-                kind = if (isError) MessageKind.TEXT else MessageKind.AI_REPLY,
-                replyToId = parentMessageId?.takeIf { it.isNotBlank() && !isError },
-                replyPreview = if (!isError && parentMessageId != null) {
+                timestampPending = isLive,
+                kind = MessageKind.AI_REPLY,
+                replyToId = parentMessageId?.takeIf { it.isNotBlank() },
+                replyPreview = if (parentMessageId != null) {
                     _uiState.value.messagesByChat[chatId]?.firstOrNull { it.id == parentMessageId }?.text?.take(48)
                 } else null,
                 aiPersona = null,
                 sentToLiveAi = result.sentToLiveApi,
-                deliveryStatus = if (isLive && !isError) DeliveryStatus.SENDING else DeliveryStatus.SENT
+                deliveryStatus = if (isLive) DeliveryStatus.SENDING else DeliveryStatus.SENT
             )
-            _uiState.update { it.copy(typingChatIds = it.typingChatIds - chatId) }
             insertLocalMessage(chatId, aiMsg, xpGain = 0)
-            if (isLive && !isError) {
+            if (isLive) {
                 val aiServerTs = pushIfLiveWithServerTs(chatId, aiMsg)
                 if (aiServerTs == null) {
                     markMessageFailed(chatId, aiMsg.id)
@@ -2186,6 +2271,7 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         dryStreaksByChat.clear()
         viewModelScope.launch(safeHandler) {
             store.wipeAll()
+            FunChatStore.clearAllAiContextResetTimestamps(getApplication())
             val now = System.currentTimeMillis()
             val solo = store.defaultSoloAiThread(now)
             val emptyMap = mapOf(solo.id to FunPacks.soloAiSeedMessages())

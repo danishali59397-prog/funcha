@@ -14,8 +14,8 @@ android {
     applicationId = "com.aistudio.funchat.vzpkqa"
     minSdk = 24
     targetSdk = 37
-    versionCode = 13
-    versionName = "2.9.2"
+    versionCode = 15
+    versionName = "2.9.4"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

@@ -67,14 +67,19 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Newspaper
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Poll
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Style
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -606,23 +611,72 @@ fun ChatScreen(
                         }
                     }
 
-                    // Live Mood Pill
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier
-                            .clickable { showMood = true }
-                            .testTag("mood_pill")
+                    // Live Mood Pill + compact overflow menu ("Reset @AI Memory")
+                    var showChatMenu by remember { mutableStateOf(false) }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        Text(
-                            text = "${state.settings.myMood.emoji} ${state.settings.myMood.label}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier
+                                .clickable { showMood = true }
+                                .testTag("mood_pill")
+                        ) {
+                            Text(
+                                text = "${state.settings.myMood.emoji} ${state.settings.myMood.label}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                            )
+                        }
+                        Box {
+                            IconButton(
+                                onClick = { showChatMenu = true },
+                                modifier = Modifier.testTag("chat_overflow_menu_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MoreVert,
+                                    contentDescription = "Chat options",
+                                    tint = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showChatMenu,
+                                onDismissRequest = { showChatMenu = false },
+                                shape = RoundedCornerShape(14.dp),
+                                containerColor = if (palette.id.isDark) Color(0xFF1F2233) else Color(0xFFFFFFFF),
+                                border = BorderStroke(1.dp, palette.borderColor.copy(alpha = 0.55f)),
+                                modifier = Modifier.testTag("chat_overflow_menu")
+                            ) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "Reset @AI Memory",
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = if (palette.id.isDark) Color(0xFFF4F6FF) else Color(0xFF1B1E2E)
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.RestartAlt,
+                                            contentDescription = "Reset @AI Memory",
+                                            tint = if (palette.id.isDark) palette.sparkColor else palette.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    },
+                                    onClick = {
+                                        showChatMenu = false
+                                        viewModel.resetAiMemory(chat.id)
+                                    },
+                                    modifier = Modifier.testTag("reset_ai_memory_menu_item")
+                                )
+                            }
+                        }
                     }
             }
         }
@@ -1003,6 +1057,57 @@ fun ChatScreen(
                     FunToolPill(Icons.Rounded.Newspaper, "News") { showNews = true }
                     FunToolPill(Icons.Rounded.PhotoLibrary, "Photo") {
                         photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    }
+                }
+
+                // Temporary inline @AI busy / retry notice (never saved into Firebase chat history)
+                val pendingAiRetry = state.aiRetryNoticeByChat[chat.id]
+                AnimatedVisibility(visible = pendingAiRetry != null && !isRecording) {
+                    pendingAiRetry?.let { retryInfo ->
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.96f),
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            border = BorderStroke(0.8.dp, palette.borderColor.copy(alpha = 0.6f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { viewModel.retryPendingAi(chat.id) }
+                                .testTag("ai_retry_notice_banner")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(start = 12.dp, end = 2.dp, top = 2.dp, bottom = 2.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = "Retry @AI",
+                                    tint = palette.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = retryInfo.message,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = { viewModel.dismissAiRetryNotice(chat.id) },
+                                    modifier = Modifier.testTag("dismiss_ai_retry_notice_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Dismiss",
+                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 

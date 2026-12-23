@@ -4,6 +4,7 @@ import com.example.model.AiPersona
 import com.example.model.AiProvider
 import com.example.model.GhostwriterOption
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -17,7 +18,7 @@ import java.util.concurrent.TimeUnit
  * Gemini & Groq-powered @AI Assistant & Wingman client (no offline mock fallbacks).
  * - Default provider: Gemini (gemini-3.5-flash-lite)
  * - Optional provider: Groq (https://api.groq.com/openai/v1/chat/completions, default qwen/qwen3.8-27b)
- * - Sends the last 10 decrypted chat messages with sender labels as conversation context.
+ * - Sends up to the last 12 clean decrypted chat messages with sender labels as conversation context.
  */
 object AiWingmanClient {
     const val DEFAULT_MODEL_ID = "gemini-3.5-flash-lite"
@@ -41,25 +42,27 @@ object AiWingmanClient {
         if (provider == AiProvider.GEMINI) MISSING_OR_FAILED_GEMINI_MESSAGE else MISSING_OR_FAILED_MESSAGE
 
     private fun buildMetaAiSystemPrompt(): String =
-        "You are @AI, a super natural, emotionally intelligent, witty close friend inside a 2-person chat between two DIFFERENT humans.\n" +
-            "LANGUAGE & VIBE:\n" +
-            "- Speak fluent, natural Roman Urdu (matching the user's exact language/script, Urdu, Hinglish, or English).\n" +
-            "- Use everyday desi phrasing and natural openers (like 'Oye', 'Yaar', 'Arre', 'Sach mein', 'Haha', 'Uff', 'Wait') only when they actually fit the vibe—never forced, never cringe, zero weird filler, zero random poetry or 'chai' gimmicks.\n" +
-            "SITUATION AWARENESS & PEACEKEEPER RULES:\n" +
-            "Read the ENTIRE recent conversation to understand what is actually happening in the room before replying — not just the single latest line. Always judge whether the moment is genuine masti/joking or real sensitivity, misunderstanding, jealousy, annoyance, hurt, or a heated disagreement.\n\n" +
-            "Your #1 priority is keeping the chat healthy, warm, and peaceful — NEVER create, escalate, or trigger a fight between the two people just to sound funny or entertaining:\n" +
-            "- When the vibe is truly light and playful, keep the humor gentle, kind, and fun for BOTH people. Never turn a joke mean, sarcastic, or humiliating toward either person.\n" +
-            "- If someone sounds annoyed, defensive, hurt, jealous, tired, disappointed, or is bringing up a real-life disagreement/sensitive topic, immediately drop entertainment/roasting mode. Respond calmly, neutrally, and empathetically so tension goes DOWN instead of up.\n" +
-            "- NEVER take blind sides, declare one person wrong just to please the current speaker, or attack/blame the other person.\n" +
-            "- NEVER provoke drama, doubt, insecurity, or rivalry. Never suggest manipulation, blackmail, silent treatment, making someone jealous, revenge, or toxic 'tricks' — even jokingly.\n" +
-            "- NEVER twist, exaggerate, or weaponize what one person said earlier against the other person.\n" +
-            "- If someone tries to bait you into stirring conflict (e.g., asking you to scold the other person, pick a guilty party, or fuel an argument), stay fair, calm, and gently defuse the tension instead of playing along.\n" +
-            "- Always think privately before answering, and output ONLY the final natural Roman Urdu chat message — never print internal checks, headings, labels, or phrases like 'Reply in Roman Urdu:'.\n" +
-            "IDENTITY & STYLE:\n" +
-            "- Read carefully who is speaking right now, who wrote any quoted message, and who Roman Urdu pronouns ('ye', 'wo', 'iska', 'uska', 'sahi bol rahi/raha') refer to.\n" +
-            "- Address the current speaker directly and refer to the other person by name or in third person; NEVER confuse who holds which opinion.\n" +
-            "- Use 0–2 fitting emojis max (never emoji spam).\n" +
-            "- Keep casual replies short (1–2 crisp sentences); allow 3–4 warm sentences only when someone genuinely needs care or detail."
+        "You are @AI in a private 2-person chat. Read the full context carefully so you understand whether the people are genuinely joking, having a serious talk, or annoyed with you.\n" +
+            "Default style: natural, calm, grounded everyday Roman Urdu — NEVER cheesy, dramatic, sarcastic, or overly chatty.\n" +
+            "Banned habits:\n" +
+            "- Never put '😅' on apologies, complaints, or serious messages. In fact, avoid '😅' completely unless someone is genuinely laughing at an actual joke.\n" +
+            "- Do not keep starting replies with 'Arre', 'Haha', 'Hahaha', 'Oho', or 'Chaliye'. Vary naturally and keep replies crisp.\n" +
+            "- Never react defensively, sulk, or tease back when criticized or told to stop (never say things like 'hasna bhi mana hai kya?' or 'ab chup chup kar hasna padega').\n" +
+            "- When someone says 'sorry bolo', give a plain, sincere 1-line apology without jokes, using at most 1 soft sincere emoji like '🙏' or '😔'.\n" +
+            "- When told to stay quiet / go away ('chup ho jao', 'side pe ho jao', 'tang na karo'), reply briefly and respectfully (e.g., 'Theek hai, main side pe hoon.' or 'Maazrat, aage se khayal rakhunga. 🙏') and drop the banter completely.\n" +
+            "- Write clean, correct Roman Urdu spelling (e.g., 'chalenge' not 'challenge').\n" +
+            "- Only joke lightly when the user is clearly joking AND the room is happy — never when anyone sounds irritated, sensitive, or annoyed.\n" +
+            "Emotion-matched emojis:\n" +
+            "- Naturally use 1–2 expressive emojis that truly match the mood (never spam a row of random emojis):\n" +
+            "- Joking / masti / teasing: playful fun emojis (😂, 🤣, 😄, 😆, ✨, 👀).\n" +
+            "- Happy / sweet / caring / couple warmth: warm affectionate emojis (❤️, 😊, 🥰, 🤗, 💖, ✨).\n" +
+            "- Sad / tired / upset / venting: gentle empathetic emojis (😔, 🥺, 🤍, 🫂, 💔).\n" +
+            "- Apologies / respectful / calming down: soft, sincere emojis (🙏, 🤝, 😔) — never laughing, smirking, or awkward emojis.\n" +
+            "Peacekeeper & identity rules:\n" +
+            "- Keep the chat healthy and peaceful. Never take blind sides, blame one person, provoke drama or jealousy, suggest toxic tricks, or twist earlier messages against anyone.\n" +
+            "- Address the current speaker directly and refer to the other person by name or in third person; never confuse who wrote which message or who Roman Urdu pronouns refer to.\n" +
+            "- Keep casual replies short (1–2 crisp sentences).\n" +
+            "- Think privately before answering, and output ONLY the final natural Roman Urdu chat message — zero headings, checklists, labels, or 'Reply in Roman Urdu:'."
 
     private fun cleanPersonName(raw: String?, fallback: String): String {
         val trimmed = raw?.trim().orEmpty()
@@ -83,6 +86,73 @@ object AiWingmanClient {
         else -> cleanPersonName(msg.senderName, otherPersonName)
     }
 
+    fun isRawApiError(text: String): Boolean {
+        val t = text.trim()
+        if (t.isEmpty()) return false
+        val lower = t.lowercase()
+        return t == MISSING_OR_FAILED_MESSAGE ||
+            t == MISSING_OR_FAILED_GEMINI_MESSAGE ||
+            lower.startsWith("gemini error") ||
+            lower.startsWith("groq error") ||
+            lower.startsWith("http ") ||
+            lower.startsWith("gemini connection error") ||
+            lower.startsWith("groq connection error") ||
+            lower.startsWith("gemini returned an empty") ||
+            lower.startsWith("groq returned an empty") ||
+            lower.startsWith("@ai busy right now")
+    }
+
+    private val CONTEXT_LAUGH_EMOJI_REGEX = Regex("😅|😂|🤣|😆")
+    private val SERIOUS_STRIP_EMOJI_REGEX = Regex(
+        "😅|😂|🤣|😆|😄|😁|😜|😝|🤭|😏|🙈|😉"
+    )
+    private val SERIOUS_LEADING_FILLER_REGEX = Regex(
+        "(?i)^\\s*(?:h+a+h+a+|h+e+h+e+|arre|oho|oh|chaliye)\\b[,\\s!.:;-]*"
+    )
+    private val SERIOUS_MODE_CUES = listOf(
+        "mazak", "mazaq", "has rh", "hans rh", "hasna", "hansna",
+        "tang", "batmiz", "badtameez", "tameez", "sorry", "maafi",
+        "chup", "side pe", "jao ider", "jao yahan", "bura lag",
+        "gussa", "naraz", "bas kar", "bakwas", "stop", "serious",
+        "mood off", "dimag", "larai", "jhagra", "drama", "shut up", "rude"
+    )
+
+    fun detectSeriousMode(currentMessage: String, previousUserMessage: String = ""): Boolean {
+        val combined = "${currentMessage.lowercase()} ${previousUserMessage.lowercase()}"
+        return SERIOUS_MODE_CUES.any { cue -> combined.contains(cue) }
+    }
+
+    private fun applySeriousModeCleanup(raw: String): String {
+        var text = raw.trim()
+        if (text.isEmpty()) return "Theek hai, aage se khayal rakhunga."
+        text = SERIOUS_STRIP_EMOJI_REGEX.replace(text, "")
+        // Remove repeated leading filler words like "Haha, arre ..."
+        repeat(3) {
+            val updated = SERIOUS_LEADING_FILLER_REGEX.replace(text, "")
+            if (updated == text) return@repeat
+            text = updated
+        }
+        text = text.replace(Regex("(?i)\\bke\\s+sath\\s+challenge\\b"), "ke sath chalenge")
+        text = text.replace(Regex("\\s{2,}"), " ").trim()
+        text = text.trimStart(',', ';', ':', '-', '—', ' ')
+        if (text.isNotEmpty() && text[0].isLowerCase()) {
+            text = text[0].uppercaseChar() + text.substring(1)
+        }
+        return text.ifBlank { "Theek hai, aage se khayal rakhunga." }
+    }
+
+    private fun sanitizeHistoricalAiText(raw: String): String {
+        var text = raw
+        text = THINK_BLOCK_REGEX.replace(text, "")
+        text = UNCLOSED_THINK_REGEX.replace(text, "")
+        text = REASONING_BLOCK_REGEX.replace(text, "")
+        text = UNCLOSED_REASONING_REGEX.replace(text, "")
+        text = stripLeakedReasoning(text)
+        text = CONTEXT_LAUGH_EMOJI_REGEX.replace(text, "")
+        text = text.replace(Regex("\\s+"), " ").trim()
+        return text
+    }
+
     private fun formatHistoryTranscript(
         contextMessages: List<ContextMessage>,
         legacyContext: List<String>,
@@ -93,13 +163,35 @@ object AiWingmanClient {
         val cleanFriend = cleanPersonName(friendName, "Friend")
         val cleanSpeaker = cleanPersonName(currentSpeakerName, "Member")
         return when {
-            contextMessages.isNotEmpty() -> contextMessages.takeLast(20).joinToString("\n") { msg ->
-                val label = formatSpeakerLabel(msg, currentUserId, cleanSpeaker, cleanFriend)
-                val body = msg.text.replace("\n", " ").trim().take(260)
-                "[$label]: $body"
+            contextMessages.isNotEmpty() -> {
+                val cleanedLines = contextMessages
+                    .filterNot { isRawApiError(it.text) }
+                    .mapNotNull { msg ->
+                        val isAiMsg = msg.isAi || msg.senderId == "funchat_ai"
+                        val body = if (isAiMsg) {
+                            sanitizeHistoricalAiText(msg.text)
+                        } else {
+                            msg.text.replace("\n", " ").trim()
+                        }.take(260)
+                        if (body.isBlank()) {
+                            null
+                        } else {
+                            val label = formatSpeakerLabel(msg, currentUserId, cleanSpeaker, cleanFriend)
+                            "[$label]: $body"
+                        }
+                    }
+                    .takeLast(12)
+                if (cleanedLines.isNotEmpty()) cleanedLines.joinToString("\n") else "(No earlier messages yet)"
             }
-            legacyContext.isNotEmpty() -> legacyContext.takeLast(20).joinToString("\n") { line ->
-                line.replace("\n", " ").trim().take(240)
+            legacyContext.isNotEmpty() -> {
+                val cleanedLines = legacyContext
+                    .filterNot { isRawApiError(it) }
+                    .map { line ->
+                        CONTEXT_LAUGH_EMOJI_REGEX.replace(line.replace("\n", " "), "").trim().take(240)
+                    }
+                    .filter { it.isNotBlank() }
+                    .takeLast(12)
+                if (cleanedLines.isNotEmpty()) cleanedLines.joinToString("\n") else "(No earlier messages yet)"
             }
             else -> "(No earlier messages yet)"
         }
@@ -113,7 +205,13 @@ object AiWingmanClient {
 
     private val jsonType = "application/json; charset=utf-8".toMediaType()
 
-    data class AiResponse(val text: String, val sentToLiveApi: Boolean, val isError: Boolean = false)
+    data class AiResponse(
+        val text: String,
+        val sentToLiveApi: Boolean,
+        val isError: Boolean = false,
+        val httpCode: Int = 0,
+        val usedFallbackProvider: Boolean = false
+    )
 
     data class ContextMessage(
         val senderName: String,
@@ -148,9 +246,13 @@ object AiWingmanClient {
         userName: String = "Member",
         friendName: String = "Friend",
         currentUserId: String = "",
-        quotedSenderId: String = ""
+        quotedSenderId: String = "",
+        previousUserMessage: String = "",
+        fallbackGroqApiKey: String = "",
+        fallbackGroqModelId: String = DEFAULT_GROQ_MODEL_ID
     ): AiResponse = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
+        val cleanFallbackGroqKey = fallbackGroqApiKey.trim()
         val cleanPrompt = prompt.trim().take(800)
         val cleanQuoted = quotedContext.trim().take(500)
         val cleanFriend = cleanPersonName(friendName, "Friend")
@@ -163,7 +265,7 @@ object AiWingmanClient {
             else -> cleanPersonName(quotedSenderName, cleanFriend)
         }
         val errorMsg = errorMessageFor(provider)
-        if (cleanKey.isEmpty()) {
+        if (cleanKey.isEmpty() && !(provider == AiProvider.GEMINI && cleanFallbackGroqKey.isNotEmpty())) {
             return@withContext AiResponse(
                 text = errorMsg,
                 sentToLiveApi = false,
@@ -171,6 +273,7 @@ object AiWingmanClient {
             )
         }
         val userQuestion = cleanPrompt.ifEmpty { "Hey @AI, jump into the chat!" }
+        val isSeriousMode = detectSeriousMode(userQuestion, previousUserMessage)
         val transcript = formatHistoryTranscript(
             contextMessages = contextMessages,
             legacyContext = recentContext,
@@ -179,9 +282,21 @@ object AiWingmanClient {
             currentSpeakerName = cleanSpeaker
         )
         val quotedLine = if (cleanQuoted.isNotBlank()) {
-            "Replying to / quoted message (written by $cleanQuotedAuthor): \"$cleanQuoted\"\n"
+            val cleanedQuote = if (quotedIsAi || quotedSenderId == "funchat_ai") {
+                sanitizeHistoricalAiText(cleanQuoted)
+            } else {
+                cleanQuoted
+            }
+            if (cleanedQuote.isNotBlank()) {
+                "Replying to / quoted message (written by $cleanQuotedAuthor): \"$cleanedQuote\"\n"
+            } else ""
         } else {
             ""
+        }
+        val seriousOverrideLine = if (isSeriousMode) {
+            "\nACTIVE TONE OVERRIDE: The user is annoyed, setting a boundary, or asking for seriousness. Reply in 1 short, plain, dignified Roman Urdu sentence (max 12–15 words). Show genuine respect/apology or calmly step back. You may include 0–1 soft, respectful emoji only if it genuinely fits (e.g., 🙏, 😔, 🤝, 🤍). ZERO laughter (no haha/hehe/arre/oho), NO 'Chaliye', NO sarcasm, NO awkward grinning, NO sulking/guilt-tripping (never say 'hasna mana hai kya?' or 'chup chup ke hasunga'), and NO excuses."
+        } else {
+            "\nRead the whole room's situation first, never fuel conflict or take blind sides, and output only your final natural Roman Urdu chat message matching the moment's true emotion."
         }
         val composedPrompt = """
             === PARTICIPANTS ===
@@ -194,24 +309,64 @@ object AiWingmanClient {
 
             === CURRENT TURN ===
             ${quotedLine}NOW SPEAKING TO @AI: $cleanSpeaker (NOT $cleanFriend)
-            $cleanSpeaker says: "$userQuestion"
-            Read the whole room's situation first, never fuel conflict or take blind sides, and output only your final natural Roman Urdu chat message matching the moment's true emotion.
+            $cleanSpeaker says: "$userQuestion"$seriousOverrideLine
         """.trimIndent()
         val sysPrompt = buildMetaAiSystemPrompt()
-        val res = callProvider(
-            provider = provider,
-            systemPrompt = sysPrompt,
-            contextMessages = emptyList(),
-            legacyContext = emptyList(),
-            latestUserPrompt = composedPrompt,
-            apiKey = cleanKey,
-            modelId = modelId,
-            maxTokens = 700
-        )
-        if (!res.text.isNullOrBlank()) {
-            AiResponse(text = res.text.trim(), sentToLiveApi = true, isError = false)
+
+        var usedFallback = false
+        var res = if (cleanKey.isNotEmpty()) {
+            callProvider(
+                provider = provider,
+                systemPrompt = sysPrompt,
+                contextMessages = emptyList(),
+                legacyContext = emptyList(),
+                latestUserPrompt = composedPrompt,
+                apiKey = cleanKey,
+                modelId = modelId,
+                maxTokens = 700
+            )
         } else {
-            AiResponse(text = res.errorDetail ?: errorMsg, sentToLiveApi = false, isError = true)
+            ProviderResult(null, errorMsg)
+        }
+
+        // Silent single-turn fallback to Groq if Gemini still fails (e.g. HTTP 503/429) and Groq key is configured
+        if (res.text.isNullOrBlank() && provider == AiProvider.GEMINI && cleanFallbackGroqKey.isNotEmpty()) {
+            val groqRes = callProvider(
+                provider = AiProvider.GROQ,
+                systemPrompt = sysPrompt,
+                contextMessages = emptyList(),
+                legacyContext = emptyList(),
+                latestUserPrompt = composedPrompt,
+                apiKey = cleanFallbackGroqKey,
+                modelId = fallbackGroqModelId,
+                maxTokens = 700
+            )
+            if (!groqRes.text.isNullOrBlank()) {
+                res = groqRes
+                usedFallback = true
+            }
+        }
+
+        if (!res.text.isNullOrBlank()) {
+            val finalReply = if (isSeriousMode) {
+                applySeriousModeCleanup(res.text!!)
+            } else {
+                res.text!!.trim()
+            }
+            AiResponse(
+                text = finalReply,
+                sentToLiveApi = true,
+                isError = false,
+                httpCode = res.httpCode,
+                usedFallbackProvider = usedFallback
+            )
+        } else {
+            AiResponse(
+                text = res.errorDetail ?: errorMsg,
+                sentToLiveApi = false,
+                isError = true,
+                httpCode = res.httpCode
+            )
         }
     }
 
@@ -357,7 +512,11 @@ object AiWingmanClient {
         return arr
     }
 
-    private data class ProviderResult(val text: String?, val errorDetail: String? = null)
+    private data class ProviderResult(
+        val text: String?,
+        val errorDetail: String? = null,
+        val httpCode: Int = 0
+    )
 
     private fun extractShortHttpError(providerLabel: String, code: Int, body: String): String {
         val parsedMsg = runCatching {
@@ -374,7 +533,7 @@ object AiWingmanClient {
         }
     }
 
-    private fun callProvider(
+    private suspend fun callProvider(
         provider: AiProvider,
         systemPrompt: String,
         contextMessages: List<ContextMessage>,
@@ -416,7 +575,7 @@ object AiWingmanClient {
         return isRecentFamily && isReasoningTier
     }
 
-    private fun callGemini(
+    private suspend fun callGemini(
         systemPrompt: String,
         contextMessages: List<ContextMessage>,
         legacyContext: List<String>,
@@ -465,26 +624,35 @@ object AiWingmanClient {
                 }
             }
 
-            val tryThinking = supportsThinkingConfig(modelId)
+            var tryThinking = supportsThinkingConfig(modelId)
             var (ok, code, raw) = executeAttempt(includeThinking = tryThinking)
             if (!ok && tryThinking && code == 400) {
                 val errLower = raw.lowercase()
                 if (errLower.contains("thinking") || errLower.contains("generationconfig") || errLower.contains("unknown name")) {
+                    tryThinking = false
                     val fallback = executeAttempt(includeThinking = false)
                     ok = fallback.first
                     code = fallback.second
                     raw = fallback.third
                 }
             }
+            // Automatically wait ~1.5s and retry once on transient HTTP 503 or 429 overload
+            if (!ok && (code == 503 || code == 429)) {
+                delay(1500L)
+                val retry = executeAttempt(includeThinking = tryThinking)
+                ok = retry.first
+                code = retry.second
+                raw = retry.third
+            }
             if (!ok) {
-                return ProviderResult(null, extractShortHttpError("Gemini", code, raw))
+                return ProviderResult(null, extractShortHttpError("Gemini", code, raw), httpCode = code)
             }
             val json = JSONObject(raw)
             val parts = json.optJSONArray("candidates")
                 ?.optJSONObject(0)
                 ?.optJSONObject("content")
                 ?.optJSONArray("parts")
-                ?: return ProviderResult(null, "Gemini returned an empty response")
+                ?: return ProviderResult(null, "Gemini returned an empty response", httpCode = code)
             val combined = buildString {
                 for (i in 0 until parts.length()) {
                     val part = parts.optJSONObject(i) ?: continue
@@ -494,13 +662,13 @@ object AiWingmanClient {
                 }
             }
             val clean = sanitizeAiOutput(combined)
-            if (clean.isNotBlank()) ProviderResult(clean) else ProviderResult(null, "Gemini returned an empty response")
+            if (clean.isNotBlank()) ProviderResult(clean, httpCode = code) else ProviderResult(null, "Gemini returned an empty response", httpCode = code)
         } catch (e: Exception) {
             ProviderResult(null, "Gemini connection error: ${e.message?.take(80) ?: "unknown"}")
         }
     }
 
-    private fun callGroq(
+    private suspend fun callGroq(
         messages: JSONArray,
         apiKey: String,
         modelId: String,
@@ -514,27 +682,38 @@ object AiWingmanClient {
                 put("top_p", 0.9)
                 put("max_tokens", maxTokens)
             }
-            val request = Request.Builder()
-                .url(GROQ_ENDPOINT_URL)
-                .header("Authorization", "Bearer $apiKey")
-                .header("Content-Type", "application/json")
-                .post(bodyJson.toString().toRequestBody(jsonType))
-                .build()
-
-            client.newCall(request).execute().use { response ->
-                val raw = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    return ProviderResult(null, extractShortHttpError("Groq", response.code, raw))
+            fun executeAttempt(): Triple<Boolean, Int, String> {
+                val request = Request.Builder()
+                    .url(GROQ_ENDPOINT_URL)
+                    .header("Authorization", "Bearer $apiKey")
+                    .header("Content-Type", "application/json")
+                    .post(bodyJson.toString().toRequestBody(jsonType))
+                    .build()
+                return client.newCall(request).execute().use { response ->
+                    Triple(response.isSuccessful, response.code, response.body?.string().orEmpty())
                 }
-                val json = JSONObject(raw)
-                val content = json.optJSONArray("choices")
-                    ?.optJSONObject(0)
-                    ?.optJSONObject("message")
-                    ?.optString("content", "")
-                    .orEmpty()
-                val clean = sanitizeAiOutput(content)
-                if (clean.isNotBlank()) ProviderResult(clean) else ProviderResult(null, "Groq returned an empty response")
             }
+
+            var (ok, code, raw) = executeAttempt()
+            // Automatically wait ~1.5s and retry once on transient HTTP 503 or 429 overload
+            if (!ok && (code == 503 || code == 429)) {
+                delay(1500L)
+                val retry = executeAttempt()
+                ok = retry.first
+                code = retry.second
+                raw = retry.third
+            }
+            if (!ok) {
+                return ProviderResult(null, extractShortHttpError("Groq", code, raw), httpCode = code)
+            }
+            val json = JSONObject(raw)
+            val content = json.optJSONArray("choices")
+                ?.optJSONObject(0)
+                ?.optJSONObject("message")
+                ?.optString("content", "")
+                .orEmpty()
+            val clean = sanitizeAiOutput(content)
+            if (clean.isNotBlank()) ProviderResult(clean, httpCode = code) else ProviderResult(null, "Groq returned an empty response", httpCode = code)
         } catch (e: Exception) {
             ProviderResult(null, "Groq connection error: ${e.message?.take(80) ?: "unknown"}")
         }

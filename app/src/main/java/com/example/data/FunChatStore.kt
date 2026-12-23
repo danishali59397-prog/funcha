@@ -46,6 +46,32 @@ class FunChatStore(private val context: Context) {
         private const val NUDGE_PREFS_NAME = "funchat_nudge_prefs"
         private const val KEY_LAST_NUDGE_ID = "last_triggered_nudge_id"
         private const val KEY_SEEN_NUDGE_IDS = "seen_nudge_ids"
+        private const val AI_MEMORY_PREFS_NAME = "funchat_ai_memory_prefs"
+
+        fun getAiContextResetTimestamp(context: Context, chatId: String): Long = runCatching {
+            if (chatId.isBlank()) return 0L
+            context.getSharedPreferences(AI_MEMORY_PREFS_NAME, Context.MODE_PRIVATE)
+                .getLong("reset_ts_$chatId", 0L)
+        }.getOrDefault(0L)
+
+        fun setAiContextResetTimestamp(context: Context, chatId: String, timestampMs: Long) {
+            if (chatId.isBlank()) return
+            runCatching {
+                context.getSharedPreferences(AI_MEMORY_PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putLong("reset_ts_$chatId", timestampMs)
+                    .apply()
+            }
+        }
+
+        fun clearAllAiContextResetTimestamps(context: Context) {
+            runCatching {
+                context.getSharedPreferences(AI_MEMORY_PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .clear()
+                    .apply()
+            }
+        }
 
         /**
          * Synchronously reads the single persisted FunChat user ID before frame 0 so
