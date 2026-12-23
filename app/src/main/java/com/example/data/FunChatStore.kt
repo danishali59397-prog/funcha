@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.AiPersona
+import com.example.model.AiProvider
 import com.example.model.AppSettings
 import com.example.model.AutoClearOption
 import com.example.model.BubbleStyle
@@ -63,9 +64,12 @@ class FunChatStore(private val context: Context) {
         val WALLPAPER_ID = stringPreferencesKey("wallpaper_id")
         val BUBBLE_STYLE = stringPreferencesKey("bubble_style")
         val DEFAULT_PERSONA = stringPreferencesKey("default_persona")
+        val AI_PROVIDER = stringPreferencesKey("ai_provider")
         val OFFLINE_ONLY_AI = booleanPreferencesKey("offline_only_ai")
         val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
         val GEMINI_MODEL_ID = stringPreferencesKey("gemini_model_id")
+        val GROQ_API_KEY = stringPreferencesKey("groq_api_key")
+        val GROQ_MODEL_ID = stringPreferencesKey("groq_model_id")
         val AUTO_CLEAR = stringPreferencesKey("auto_clear")
         val PIN_ENABLED = booleanPreferencesKey("pin_enabled")
         val PIN_HASH = stringPreferencesKey("pin_hash")
@@ -104,9 +108,12 @@ class FunChatStore(private val context: Context) {
             wallpaperId = enumOrDefault(prefs[Keys.WALLPAPER_ID], com.example.model.WallpaperId.THEME_DEFAULT),
             bubbleStyle = enumOrDefault(prefs[Keys.BUBBLE_STYLE], BubbleStyle.MODERN_PILL),
             defaultPersona = enumOrDefault(prefs[Keys.DEFAULT_PERSONA], AiPersona.ROASTER),
+            aiProvider = enumOrDefault(prefs[Keys.AI_PROVIDER], AiProvider.GEMINI),
             offlineOnlyAi = prefs[Keys.OFFLINE_ONLY_AI] ?: false,
             geminiApiKey = prefs[Keys.GEMINI_API_KEY] ?: "",
             geminiModelId = prefs[Keys.GEMINI_MODEL_ID] ?: "gemini-3.5-flash-lite",
+            groqApiKey = prefs[Keys.GROQ_API_KEY] ?: "",
+            groqModelId = prefs[Keys.GROQ_MODEL_ID] ?: "llama-3.3-70b-versatile",
             autoClear = enumOrDefault(prefs[Keys.AUTO_CLEAR], AutoClearOption.OFF),
             pinEnabled = prefs[Keys.PIN_ENABLED] ?: false,
             pinHash = prefs[Keys.PIN_HASH] ?: "",
@@ -289,9 +296,12 @@ class FunChatStore(private val context: Context) {
             prefs[Keys.WALLPAPER_ID] = settings.wallpaperId.name
             prefs[Keys.BUBBLE_STYLE] = settings.bubbleStyle.name
             prefs[Keys.DEFAULT_PERSONA] = settings.defaultPersona.name
+            prefs[Keys.AI_PROVIDER] = settings.aiProvider.name
             prefs[Keys.OFFLINE_ONLY_AI] = settings.offlineOnlyAi
             prefs[Keys.GEMINI_API_KEY] = settings.geminiApiKey
             prefs[Keys.GEMINI_MODEL_ID] = settings.geminiModelId
+            prefs[Keys.GROQ_API_KEY] = settings.groqApiKey
+            prefs[Keys.GROQ_MODEL_ID] = settings.groqModelId
             prefs[Keys.AUTO_CLEAR] = settings.autoClear.name
             prefs[Keys.PIN_ENABLED] = settings.pinEnabled
             prefs[Keys.PIN_HASH] = settings.pinHash
@@ -339,8 +349,10 @@ class FunChatStore(private val context: Context) {
             put("wallpaperId", settings.wallpaperId.name)
             put("bubbleStyle", settings.bubbleStyle.name)
             put("defaultPersona", settings.defaultPersona.name)
+            put("aiProvider", settings.aiProvider.name)
             put("offlineOnlyAi", settings.offlineOnlyAi)
             put("geminiModelId", settings.geminiModelId)
+            put("groqModelId", settings.groqModelId)
             put("autoClear", settings.autoClear.name)
             put("myMood", settings.myMood.name)
             put("myVibeNote", settings.myVibeNote)
@@ -389,8 +401,10 @@ class FunChatStore(private val context: Context) {
                 wallpaperId = enumOrDefault(sObj.optString("wallpaperId"), currentSettings.wallpaperId),
                 bubbleStyle = enumOrDefault(sObj.optString("bubbleStyle"), currentSettings.bubbleStyle),
                 defaultPersona = enumOrDefault(sObj.optString("defaultPersona"), currentSettings.defaultPersona),
+                aiProvider = enumOrDefault(sObj.optString("aiProvider"), currentSettings.aiProvider),
                 offlineOnlyAi = sObj.optBoolean("offlineOnlyAi", currentSettings.offlineOnlyAi),
                 geminiModelId = sObj.optString("geminiModelId", currentSettings.geminiModelId).ifBlank { "gemini-3.5-flash-lite" },
+                groqModelId = sObj.optString("groqModelId", currentSettings.groqModelId).ifBlank { "llama-3.3-70b-versatile" },
                 autoClear = enumOrDefault(sObj.optString("autoClear"), AutoClearOption.OFF),
                 myMood = enumOrDefault(sObj.optString("myMood"), currentSettings.myMood),
                 myVibeNote = sObj.optString("myVibeNote", currentSettings.myVibeNote),

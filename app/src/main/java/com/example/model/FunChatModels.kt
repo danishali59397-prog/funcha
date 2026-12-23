@@ -423,15 +423,23 @@ data class ChatThread(
         get() = type == ChatType.GROUP_ROOM
 }
 
+enum class AiProvider(val label: String) {
+    GEMINI("Gemini"),
+    GROQ("Groq")
+}
+
 @Immutable
 data class AppSettings(
     val themeId: FunThemeId = FunThemeId.MIDNIGHT_AURORA,
     val wallpaperId: WallpaperId = WallpaperId.THEME_DEFAULT,
     val bubbleStyle: BubbleStyle = BubbleStyle.MODERN_PILL,
     val defaultPersona: AiPersona = AiPersona.ROASTER,
+    val aiProvider: AiProvider = AiProvider.GEMINI,
     val offlineOnlyAi: Boolean = false,
     val geminiApiKey: String = "",
     val geminiModelId: String = "gemini-3.5-flash-lite",
+    val groqApiKey: String = "",
+    val groqModelId: String = "llama-3.3-70b-versatile",
     val autoClear: AutoClearOption = AutoClearOption.OFF,
     val pinEnabled: Boolean = false,
     val pinHash: String = "",
@@ -442,7 +450,13 @@ data class AppSettings(
     val friendMood: MoodStatus = MoodStatus.DRAMA,
     val soundEnabled: Boolean = true,
     val roomConfig: LiveRoomConfig = LiveRoomConfig(databaseUrl = com.example.AppConfig.DEFAULT_FIREBASE_RTDB_URL)
-)
+) {
+    val activeAiApiKey: String
+        get() = if (aiProvider == AiProvider.GROQ) groqApiKey else geminiApiKey
+
+    val activeAiModelId: String
+        get() = if (aiProvider == AiProvider.GROQ) groqModelId else geminiModelId
+}
 
 @Immutable
 data class GhostwriterOption(val tone: String, val emoji: String, val text: String)

@@ -76,6 +76,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.example.model.AiPersona
+import com.example.model.AiProvider
 import com.example.model.AppSettings
 import com.example.model.AutoClearOption
 import com.example.model.LiveRoomConfig
@@ -92,9 +93,12 @@ fun SettingsScreen(
     onDeleteFirebaseRoom: () -> Unit,
     onSaveDefaultFirebaseUrl: (String) -> Unit,
     onSaveDisplayName: (String) -> Unit = {},
+    onSelectAiProvider: (AiProvider) -> Unit = {},
     onOfflineOnlyChanged: (Boolean) -> Unit,
     onSaveGeminiKey: (String) -> Unit,
     onSaveGeminiModelId: (String) -> Unit = {},
+    onSaveGroqKey: (String) -> Unit = {},
+    onSaveGroqModelId: (String) -> Unit = {},
     onSelectPersona: (AiPersona) -> Unit,
     onSoundEnabledChanged: (Boolean) -> Unit,
     onAutoClearChanged: (AutoClearOption) -> Unit,
@@ -111,6 +115,8 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     var apiKeyDraft by remember(settings.geminiApiKey) { mutableStateOf(settings.geminiApiKey) }
     var modelIdDraft by remember(settings.geminiModelId) { mutableStateOf(settings.geminiModelId) }
+    var groqKeyDraft by remember(settings.groqApiKey) { mutableStateOf(settings.groqApiKey) }
+    var groqModelDraft by remember(settings.groqModelId) { mutableStateOf(settings.groqModelId) }
     var displayNameDraft by remember(settings.roomConfig.displayName) {
         mutableStateOf(settings.roomConfig.displayName.ifBlank { "You" })
     }
@@ -341,35 +347,87 @@ fun SettingsScreen(
                         }
                     }
 
-                    OutlinedTextField(
-                        value = apiKeyDraft,
-                        onValueChange = { apiKeyDraft = it },
-                        label = { Text("Optional Gemini API Key") },
-                        placeholder = { Text("Leave blank for offline FunPacks") },
-                        supportingText = if (settings.geminiApiKey.isBlank()) {
-                            { Text("No API key saved — automatically using offline FunPacks") }
-                        } else {
-                            null
-                        },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = modelIdDraft,
-                        onValueChange = { modelIdDraft = it },
-                        label = { Text("Gemini Model ID") },
-                        placeholder = { Text("gemini-3.5-flash-lite") },
-                        supportingText = { Text("Try gemini-3.5-flash-lite (default), gemini-helium, or gemini-3.8-flash") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("gemini_model_id_input")
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        OutlinedButton(onClick = { onSaveGeminiKey(apiKeyDraft) }, modifier = Modifier.weight(1f)) {
-                            Text("Save Key")
+                    Text("AI Provider", style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AiProvider.entries.forEach { provider ->
+                            FilterChip(
+                                selected = settings.aiProvider == provider,
+                                onClick = { onSelectAiProvider(provider) },
+                                label = { Text(provider.label) },
+                                modifier = Modifier.testTag("ai_provider_${provider.name.lowercase()}")
+                            )
                         }
-                        OutlinedButton(onClick = { onSaveGeminiModelId(modelIdDraft) }, modifier = Modifier.weight(1f)) {
-                            Text("Save Model")
+                    }
+
+                    if (settings.aiProvider == AiProvider.GEMINI) {
+                        OutlinedTextField(
+                            value = apiKeyDraft,
+                            onValueChange = { apiKeyDraft = it },
+                            label = { Text("Optional Gemini API Key") },
+                            placeholder = { Text("Leave blank for offline FunPacks") },
+                            supportingText = if (settings.geminiApiKey.isBlank()) {
+                                { Text("No Gemini key saved — automatically using offline FunPacks") }
+                            } else {
+                                null
+                            },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = modelIdDraft,
+                            onValueChange = { modelIdDraft = it },
+                            label = { Text("Gemini Model ID") },
+                            placeholder = { Text("gemini-3.5-flash-lite") },
+                            supportingText = { Text("Try gemini-3.5-flash-lite (default), gemini-helium, or gemini-3.8-flash") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("gemini_model_id_input")
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(onClick = { onSaveGeminiKey(apiKeyDraft) }, modifier = Modifier.weight(1f)) {
+                                Text("Save Key")
+                            }
+                            OutlinedButton(onClick = { onSaveGeminiModelId(modelIdDraft) }, modifier = Modifier.weight(1f)) {
+                                Text("Save Model")
+                            }
+                        }
+                    } else {
+                        OutlinedTextField(
+                            value = groqKeyDraft,
+                            onValueChange = { groqKeyDraft = it },
+                            label = { Text("Optional Groq API Key") },
+                            placeholder = { Text("gsk_... (leave blank for offline FunPacks)") },
+                            supportingText = if (settings.groqApiKey.isBlank()) {
+                                { Text("No Groq key saved — automatically using offline FunPacks") }
+                            } else {
+                                { Text("Using api.groq.com with Bearer token") }
+                            },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("groq_api_key_input")
+                        )
+                        OutlinedTextField(
+                            value = groqModelDraft,
+                            onValueChange = { groqModelDraft = it },
+                            label = { Text("Groq Model ID") },
+                            placeholder = { Text("llama-3.3-70b-versatile") },
+                            supportingText = { Text("Default: llama-3.3-70b-versatile (or llama-3.1-8b-instant)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("groq_model_id_input")
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = { onSaveGroqKey(groqKeyDraft) },
+                                modifier = Modifier.weight(1f).testTag("save_groq_key_button")
+                            ) {
+                                Text("Save Key")
+                            }
+                            OutlinedButton(
+                                onClick = { onSaveGroqModelId(groqModelDraft) },
+                                modifier = Modifier.weight(1f).testTag("save_groq_model_button")
+                            ) {
+                                Text("Save Model")
+                            }
                         }
                     }
                 }

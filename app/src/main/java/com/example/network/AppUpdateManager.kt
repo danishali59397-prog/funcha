@@ -37,7 +37,7 @@ sealed interface UpdateCheckResult {
  */
 object AppUpdateManager {
     const val UPDATE_ENDPOINT_URL: String =
-        "https://gen-lang-client-0945888326-default-rtdb.firebaseio.com/app_updates/funchat.json"
+        "https://funchat-live-7f007-default-rtdb.asia-southeast1.firebasedatabase.app/app_updates/funchat.json"
 
     private const val UPDATES_SUBDIR = "updates"
     private const val APK_FILE_NAME = "funchat-update.apk"

@@ -2,6 +2,7 @@ package com.example.network
 
 import com.example.data.FunPacks
 import com.example.model.AiPersona
+import com.example.model.AiProvider
 import com.example.model.GhostwriterOption
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -24,7 +25,9 @@ import java.util.concurrent.TimeUnit
  */
 object AiWingmanClient {
     const val DEFAULT_MODEL_ID = "gemini-3.5-flash-lite"
+    const val DEFAULT_GROQ_MODEL_ID = "llama-3.3-70b-versatile"
     private const val FALLBACK_MODEL_ID = "gemini-2.5-flash"
+    private const val GROQ_ENDPOINT_URL = "https://api.groq.com/openai/v1/chat/completions"
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
@@ -41,6 +44,11 @@ object AiWingmanClient {
         return if (clean.matches(Regex("^[A-Za-z0-9._-]{3,64}$"))) clean else DEFAULT_MODEL_ID
     }
 
+    fun sanitizeGroqModelId(raw: String?): String {
+        val clean = raw?.trim().orEmpty()
+        return if (clean.matches(Regex("^[A-Za-z0-9._/-]{3,80}$"))) clean else DEFAULT_GROQ_MODEL_ID
+    }
+
     suspend fun generateReply(
         prompt: String,
         persona: AiPersona,
@@ -48,7 +56,8 @@ object AiWingmanClient {
         offlineOnly: Boolean,
         modelId: String = DEFAULT_MODEL_ID,
         recentContext: List<String> = emptyList(),
-        modeHint: String = ""
+        modeHint: String = "",
+        provider: AiProvider = AiProvider.GEMINI
     ): AiResponse = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         val cleanPrompt = prompt.trim().take(600)
@@ -60,11 +69,12 @@ object AiWingmanClient {
             } else {
                 cleanPrompt
             }
-            val live = callGeminiWithFallback(
+            val live = callProvider(
+                provider = provider,
                 prompt = ctxBlock,
                 persona = persona,
                 apiKey = cleanKey,
-                modelId = sanitizeModelId(modelId),
+                modelId = modelId,
                 modeHint = modeHint,
                 maxTokens = 320
             )
@@ -83,7 +93,8 @@ object AiWingmanClient {
         apiKey: String,
         offlineOnly: Boolean,
         modelId: String = DEFAULT_MODEL_ID,
-        recentContext: List<String> = emptyList()
+        recentContext: List<String> = emptyList(),
+        provider: AiProvider = AiProvider.GEMINI
     ): Pair<List<GhostwriterOption>, Boolean> = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         val cleanSource = sourceMessage.trim().take(300)
@@ -91,14 +102,15 @@ object AiWingmanClient {
             val ctx = if (recentContext.isNotEmpty()) {
                 "Chat vibe:\n${recentContext.takeLast(6).joinToString("\n") { it.take(100) }}\n\n"
             } else ""
-            val raw = callGeminiWithFallback(
+            val raw = callProvider(
+                provider = provider,
                 prompt = ctx +
                     "Return strictly 3 short, witty, one-line reply ideas to: \"$cleanSource\". " +
                     "Match the EXACT language of the message (Roman Urdu, Urdu script, Hinglish, or English). " +
                     "Format as 3 lines starting with FUNNY:, CUTE:, and SAVAGE:.",
                 persona = AiPersona.GHOSTWRITER,
                 apiKey = cleanKey,
-                modelId = sanitizeModelId(modelId),
+                modelId = modelId,
                 maxTokens = 160
             )
             if (!raw.isNullOrBlank()) {
@@ -116,19 +128,21 @@ object AiWingmanClient {
         recentContext: List<String>,
         apiKey: String,
         offlineOnly: Boolean,
-        modelId: String = DEFAULT_MODEL_ID
+        modelId: String = DEFAULT_MODEL_ID,
+        provider: AiProvider = AiProvider.GEMINI
     ): List<String> = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         val cleanLatest = latestMessage.trim().take(240)
         if (!offlineOnly && cleanKey.isNotEmpty() && cleanLatest.isNotEmpty()) {
             val ctx = recentContext.takeLast(8).joinToString("\n") { it.take(100) }
-            val raw = callGeminiWithFallback(
+            val raw = callProvider(
+                provider = provider,
                 prompt = "Recent chat:\n$ctx\n\nLatest friend message: \"$cleanLatest\"\n" +
                     "Write 3 super short (3-9 words each), natural, witty one-tap reply chips matching the chat's exact language " +
                     "(Roman Urdu, Urdu, Hinglish, or English). Return ONLY 3 lines prefixed with 1:, 2:, 3:.",
                 persona = AiPersona.GHOSTWRITER,
                 apiKey = cleanKey,
-                modelId = sanitizeModelId(modelId),
+                modelId = modelId,
                 maxTokens = 120
             )
             if (!raw.isNullOrBlank()) {
@@ -147,7 +161,8 @@ object AiWingmanClient {
         isRoast: Boolean,
         apiKey: String,
         offlineOnly: Boolean,
-        modelId: String = DEFAULT_MODEL_ID
+        modelId: String = DEFAULT_MODEL_ID,
+        provider: AiProvider = AiProvider.GEMINI
     ): AiResponse = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         val snippet = targetMessage.trim().take(220)
@@ -157,11 +172,12 @@ object AiWingmanClient {
             } else {
                 "Give a super sweet, enthusiastic 1-line hype compliment reacting to this message, matching its language: \"$snippet\"."
             }
-            val live = callGeminiWithFallback(
+            val live = callProvider(
+                provider = provider,
                 prompt = instruction,
                 persona = if (isRoast) AiPersona.ROASTER else AiPersona.COACH,
                 apiKey = cleanKey,
-                modelId = sanitizeModelId(modelId),
+                modelId = modelId,
                 maxTokens = 120
             )
             if (!live.isNullOrBlank()) {
@@ -198,6 +214,99 @@ object AiWingmanClient {
         }
     }
 
+    private fun callProvider(
+        provider: AiProvider,
+        prompt: String,
+        persona: AiPersona,
+        apiKey: String,
+        modelId: String,
+        modeHint: String = "",
+        maxTokens: Int = 260
+    ): String? {
+        return when (provider) {
+            AiProvider.GROQ -> callGroqOnce(
+                prompt = prompt,
+                persona = persona,
+                apiKey = apiKey,
+                modelId = sanitizeGroqModelId(modelId),
+                modeHint = modeHint,
+                maxTokens = maxTokens
+            )
+            AiProvider.GEMINI -> callGeminiWithFallback(
+                prompt = prompt,
+                persona = persona,
+                apiKey = apiKey,
+                modelId = sanitizeModelId(modelId),
+                modeHint = modeHint,
+                maxTokens = maxTokens
+            )
+        }
+    }
+
+    private fun buildSystemPrompt(persona: AiPersona, modeHint: String): String {
+        val baseRule = "Always match the user's exact language automatically (Roman Urdu, Urdu script, Hinglish, or English). " +
+            "Be fast, sharp, accurate, and friendly. You can answer general knowledge, coding/study help, advice, translation, jokes, shayari, roasts, or chat replies."
+        val personaLine = when (modeHint.lowercase()) {
+            "answer" -> "Focus on a direct, clear, accurate answer (concise 1-5 sentences or short steps)."
+            "roast" -> "Deliver a witty, playful 1-2 line roast — lighthearted, never mean or hateful."
+            "hype" -> "Deliver warm, energizing hype & compliments (1-2 lines)."
+            "urdu" -> "Reply naturally in poetic or conversational Urdu / Roman Urdu matching the prompt."
+            "meme" -> "Write a hilarious short meme caption (TOP: ... / BOTTOM: ...) or punchy meme line."
+            else -> when (persona) {
+                AiPersona.ROASTER -> "You are FunChat's smart all-rounder & playful Comedy Roaster. Answer questions accurately, and when asked to roast keep it witty and lighthearted."
+                AiPersona.SHAYAR -> "You are FunChat's Roman Urdu Shayar & helpful companion. For poetry/moods write charming 2-line shayari; for factual questions answer directly."
+                AiPersona.COACH -> "You are FunChat's warm Bestie Coach & smart sidekick. Give supportive, helpful, concise answers."
+                AiPersona.GHOSTWRITER -> "You are FunChat's witty Reply Ghostwriter. Keep answers crisp and natural."
+            }
+        }
+        return "$personaLine $baseRule"
+    }
+
+    private fun callGroqOnce(
+        prompt: String,
+        persona: AiPersona,
+        apiKey: String,
+        modelId: String,
+        modeHint: String,
+        maxTokens: Int
+    ): String? {
+        return runCatching {
+            val systemPrompt = buildSystemPrompt(persona, modeHint)
+            val messages = JSONArray()
+                .put(JSONObject().apply {
+                    put("role", "system")
+                    put("content", systemPrompt)
+                })
+                .put(JSONObject().apply {
+                    put("role", "user")
+                    put("content", prompt)
+                })
+            val bodyJson = JSONObject().apply {
+                put("model", modelId)
+                put("messages", messages)
+                put("temperature", 0.85)
+                put("max_tokens", maxTokens)
+            }
+            val request = Request.Builder()
+                .url(GROQ_ENDPOINT_URL)
+                .header("Authorization", "Bearer $apiKey")
+                .header("Content-Type", "application/json")
+                .post(bodyJson.toString().toRequestBody(jsonType))
+                .build()
+
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return null
+                val raw = response.body?.string() ?: return null
+                val json = JSONObject(raw)
+                json.optJSONArray("choices")
+                    ?.optJSONObject(0)
+                    ?.optJSONObject("message")
+                    ?.optString("content", "")
+                    ?.takeIf { it.isNotBlank() }
+            }
+        }.getOrNull()
+    }
+
     private fun callGeminiWithFallback(
         prompt: String,
         persona: AiPersona,
@@ -226,24 +335,10 @@ object AiWingmanClient {
         maxTokens: Int
     ): CallResult {
         return runCatching {
-            val baseRule = "Always match the user's exact language automatically (Roman Urdu, Urdu script, Hinglish, or English). " +
-                "Be fast, sharp, accurate, and friendly. You can answer general knowledge, coding/study help, advice, translation, jokes, shayari, roasts, or chat replies."
-            val personaLine = when (modeHint.lowercase()) {
-                "answer" -> "Focus on a direct, clear, accurate answer (concise 1-5 sentences or short steps)."
-                "roast" -> "Deliver a witty, playful 1-2 line roast — lighthearted, never mean or hateful."
-                "hype" -> "Deliver warm, energizing hype & compliments (1-2 lines)."
-                "urdu" -> "Reply naturally in poetic or conversational Urdu / Roman Urdu matching the prompt."
-                "meme" -> "Write a hilarious short meme caption (TOP: ... / BOTTOM: ...) or punchy meme line."
-                else -> when (persona) {
-                    AiPersona.ROASTER -> "You are FunChat's smart all-rounder & playful Comedy Roaster. Answer questions accurately, and when asked to roast keep it witty and lighthearted."
-                    AiPersona.SHAYAR -> "You are FunChat's Roman Urdu Shayar & helpful companion. For poetry/moods write charming 2-line shayari; for factual questions answer directly."
-                    AiPersona.COACH -> "You are FunChat's warm Bestie Coach & smart sidekick. Give supportive, helpful, concise answers."
-                    AiPersona.GHOSTWRITER -> "You are FunChat's witty Reply Ghostwriter. Keep answers crisp and natural."
-                }
-            }
+            val systemPrompt = buildSystemPrompt(persona, modeHint)
             val bodyJson = JSONObject().apply {
                 put("systemInstruction", JSONObject().apply {
-                    put("parts", JSONArray().put(JSONObject().put("text", "$personaLine $baseRule")))
+                    put("parts", JSONArray().put(JSONObject().put("text", systemPrompt)))
                 })
                 put("contents", JSONArray().put(JSONObject().apply {
                     put("parts", JSONArray().put(JSONObject().put("text", prompt)))

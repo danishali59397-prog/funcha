@@ -11,6 +11,7 @@ import com.example.audio.VoiceChangerEngine
 import com.example.data.FunChatStore
 import com.example.data.FunPacks
 import com.example.model.AiPersona
+import com.example.model.AiProvider
 import com.example.model.AppSettings
 import com.example.model.AutoClearOption
 import com.example.model.BubbleStyle
@@ -133,7 +134,7 @@ data class FunChatUiState(
         get() {
             val chat = activeChat ?: return "Ready"
             return when (chat.type) {
-                ChatType.SOLO_AI -> if (settings.offlineOnlyAi || settings.geminiApiKey.isBlank()) "Private Local • Offline" else "Private Local • @AI"
+                ChatType.SOLO_AI -> if (settings.offlineOnlyAi || settings.activeAiApiKey.isBlank()) "Private Local • Offline" else "Private Local • ${settings.aiProvider.label}"
                 ChatType.DEMO_BOT -> "Demo Mode"
                 ChatType.PRIVATE_ROOM, ChatType.GROUP_ROOM -> {
                     syncStatusByChat[chat.id] ?: if (chat.roomConfig.enabled) {
@@ -871,11 +872,12 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
             val result = AiWingmanClient.generateReply(
                 prompt = prompt,
                 persona = persona,
-                apiKey = settings.geminiApiKey,
+                apiKey = settings.activeAiApiKey,
                 offlineOnly = settings.offlineOnlyAi,
-                modelId = settings.geminiModelId,
+                modelId = settings.activeAiModelId,
                 recentContext = recentCtx,
-                modeHint = modeHint
+                modeHint = modeHint,
+                provider = settings.aiProvider
             )
             val isLiveSharedRoom = _uiState.value.chats.firstOrNull { it.id == chatId }?.isLiveRoom == true
             val aiLabel = if (isLiveSharedRoom) "AI" else if (modeHint.isNotBlank()) "@AI ${modeHint.replaceFirstChar { it.uppercase() }}" else "@AI ${persona.label}"
@@ -904,9 +906,10 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
             val chips = AiWingmanClient.generateReplySuggestions(
                 latestMessage = latest.text,
                 recentContext = recentCtx,
-                apiKey = settings.geminiApiKey,
+                apiKey = settings.activeAiApiKey,
                 offlineOnly = settings.offlineOnlyAi,
-                modelId = settings.geminiModelId
+                modelId = settings.activeAiModelId,
+                provider = settings.aiProvider
             )
             _uiState.update {
                 it.copy(
@@ -934,9 +937,10 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(safeHandler) {
             val (options, isLive) = AiWingmanClient.generateGhostwriter(
                 sourceMessage = messageText,
-                apiKey = settings.geminiApiKey,
+                apiKey = settings.activeAiApiKey,
                 offlineOnly = settings.offlineOnlyAi,
-                modelId = settings.geminiModelId
+                modelId = settings.activeAiModelId,
+                provider = settings.aiProvider
             )
             _uiState.update {
                 it.copy(
@@ -959,9 +963,10 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
             val result = AiWingmanClient.generateRoastOrHype(
                 targetMessage = targetMsg.text,
                 isRoast = isRoast,
-                apiKey = settings.geminiApiKey,
+                apiKey = settings.activeAiApiKey,
                 offlineOnly = settings.offlineOnlyAi,
-                modelId = settings.geminiModelId
+                modelId = settings.activeAiModelId,
+                provider = settings.aiProvider
             )
             delay(280)
             val aiMsg = ChatMessage(
@@ -1728,15 +1733,28 @@ class FunChatViewModel(app: Application) : AndroidViewModel(app) {
     fun setWallpaper(wallpaperId: WallpaperId) = updateSettings { it.copy(wallpaperId = wallpaperId) }
     fun setBubbleStyle(style: BubbleStyle) = updateSettings { it.copy(bubbleStyle = style) }
     fun setDefaultPersona(persona: AiPersona) = updateSettings { it.copy(defaultPersona = persona) }
+    fun setAiProvider(provider: AiProvider) {
+        updateSettings { it.copy(aiProvider = provider) }
+        showBanner("AI Provider switched to ${provider.label}")
+    }
     fun setOfflineOnlyAi(offlineOnly: Boolean) = updateSettings { it.copy(offlineOnlyAi = offlineOnly) }
     fun setGeminiModelId(modelId: String) {
         val clean = AiWingmanClient.sanitizeModelId(modelId)
         updateSettings { it.copy(geminiModelId = clean) }
-        showBanner("AI Model set to $clean")
+        showBanner("Gemini model set to $clean")
     }
     fun setGeminiApiKey(key: String) {
         updateSettings { it.copy(geminiApiKey = key.trim()) }
         showBanner(if (key.isBlank()) "Gemini key cleared — using offline FunPacks." else "Optional Gemini key saved locally.")
+    }
+    fun setGroqModelId(modelId: String) {
+        val clean = AiWingmanClient.sanitizeGroqModelId(modelId)
+        updateSettings { it.copy(groqModelId = clean) }
+        showBanner("Groq model set to $clean")
+    }
+    fun setGroqApiKey(key: String) {
+        updateSettings { it.copy(groqApiKey = key.trim()) }
+        showBanner(if (key.isBlank()) "Groq key cleared — using offline FunPacks." else "Optional Groq key saved locally.")
     }
     fun setSoundEnabled(enabled: Boolean) = updateSettings { it.copy(soundEnabled = enabled) }
 
